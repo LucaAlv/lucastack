@@ -9,7 +9,7 @@ argument-hint: "[review-only] [base branch]"
 Take a branch whose implementation is finished to one of two ends:
 
 - **Shipped**: the PR is open, the app watches its CI, and the landing note is in the PR body. The user merges it later with `/merge-prs`.
-- **Handed over**: the branch is reviewed and its fixes are committed, it stays local, and the landing note says what the user still has to do.
+- **Handed over**: the branch is reviewed and its fixes are committed, it stays local, the landing note says what the user still has to do, and a ship card in this session runs the project's hand-over tool with a fresh context.
 
 The user decides from the landing note, often without reading the diff or the todo. So the note is what this skill produces. Every sentence in it is one you checked, written for a reader who has never seen this code.
 
@@ -92,7 +92,22 @@ Done when the PR is open with the landing note in its body and the monitor is on
 
 Commit every fix and leave the branch local. Write the landing note with the verdict `look first`, and save it to `$(git rev-parse --git-dir)/landing-note.md`, so the PR that later ships the branch can carry it. On its Next line, name the tool the landing doc gives for a handed-over branch, and why this branch went there.
 
-Done when the tree is clean and the landing note is saved.
+Then put that tool one click away: propose a **ship session** with `mcp__ccd_session__start_session` (load it with ToolSearch if deferred). The user would otherwise clear this session and type the tool themselves; a fresh session gives it the same clean context and leaves this transcript intact.
+
+- `initiation: "own_initiative"`. A turn opened by a wake-up or another session's message cannot start a session, but it can propose one, and the card waits in this session until the user clicks it.
+- `context: "fresh"`, `use_worktree: false`, so it works on this branch in this worktree.
+- `effort: "high"`. Omit `model`.
+- `title`: `Ship: <the task in a few words>`. `name`: `-ship` after the branch's slug, cut to 24 characters of `[a-z0-9-]` in all.
+- `background`: the project's goal in two sentences, and that `/land` reviewed this branch and handed it over.
+- `prompt`:
+
+```
+Run <the hand-over tool> on the branch checked out here (`git branch --show-current`). /land reviewed it, fixed what it found, and handed it over because <the reason on the Next line>. Its landing note is in `$(git rev-parse --git-dir)/landing-note.md`: read it first, since it says what was checked and what is left open. When you open the PR, start its body with that note under `## Landing note`.
+```
+
+No session-starting tool (plain CLI): put the command on the hand-over line instead, `cd <worktree path> && claude "<the prompt>"`.
+
+Done when the tree is clean, the landing note is saved, and the ship card is shown or the command is printed.
 
 ## Landing note
 
@@ -110,4 +125,4 @@ Done when the tree is clean and the landing note is saved.
 
 `merge` means the user can merge without reading the diff. A shipped branch always has it, since anything that needs the user's eyes ends handed over. `look first` names what to look at.
 
-Your final message is the landing note plus the PR link or the hand-over line. Nothing else.
+Your final message is the landing note plus the PR link or the hand-over line. The hand-over line points at the ship card (or the command) and says what the user does there: answer the tool's questions and merge its PR. Nothing else.

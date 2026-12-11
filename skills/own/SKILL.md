@@ -50,7 +50,9 @@ Done when the implementer is running or its card is shown, and your turn has end
 
 ## 3. When the implementer reports
 
-A wake-up, a message from `/dispatch sweep`, or the user's `land it` all mean the implementer ended a turn. The wake-up note quotes only the start of the implementer's last message. Read `land-report.md` if it exists, and the whole last message with `mcp__ccd_session_mgmt__list_events` (find the implementer's `local_…` id with `list_sessions` `{"linked": true}`).
+Once `/land` has handed the branch over, a wake-up comes from the ship session it proposed (named `-ship`), which the user drives: end that turn with one line, without reading anything.
+
+Before that, a wake-up, a message from `/dispatch sweep`, or the user's `land it` all mean the implementer ended a turn. The wake-up note quotes only the start of the implementer's last message. Read `land-report.md` if it exists, and the whole last message with `mcp__ccd_session_mgmt__list_events` (find the implementer's `local_…` id with `list_sessions` `{"linked": true}`).
 
 - **Still working** (no `land-report.md`, and the message says work is under way, such as a test run in the background): end your turn and wait for the next wake-up.
 - **Finished** (`land-report.md` exists and its commits are on the branch): run `/land`. The brief's Landing line decides whether `/land` may ship. If the branch already has a PR or a `landing-note.md`, `/land` has run: report its result instead of landing twice.

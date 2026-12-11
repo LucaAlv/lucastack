@@ -11,7 +11,7 @@ The sweep reads state and messages stalled owners. It starts no session and chan
 - **Base:** run `git fetch origin`, then test every done marker against `origin/<base>`. `/merge-prs` merges on GitHub, so the local base lags behind it.
 - **Worktrees:** every entry of `git worktree list` after the first, which is the main checkout. For each, record its path, its branch (`git -C <path> branch --show-current`), and whether `land-report.md` and `landing-note.md` exist in `$(git -C <path> rev-parse --git-dir)`.
 - **PRs:** `gh pr list --state all --head <branch> --json number,state,url,body` per branch. Keep the newest PR, and for an open one the `**Verdict:` line of its `## Landing note`.
-- **Sessions:** `list_sessions` with `limit: 200`. If it returns 200, older sessions may be missing; say so in the report. A session belongs to a worktree when its `cwd` is that worktree's path. The **implementer** is the session whose `startedBy` is another session in the same worktree, or whose `name` ends in `-impl`. With more than one, take the newest by creation time (`get_session` shows it). The **owner** is the session the implementer's `startedBy` names, else the worktree's one other session.
+- **Sessions:** `list_sessions` with `limit: 200`. If it returns 200, older sessions may be missing; say so in the report. A session belongs to a worktree when its `cwd` is that worktree's path. The **ship session** is the one whose `name` ends in `-ship`: `/land` proposed it for a handed-over branch. The **implementer** is the session whose `name` ends in `-impl`, or, apart from the ship session, whose `startedBy` is another session in the same worktree. With more than one, take the newest by creation time (`get_session` shows it). The **owner** is the session the implementer's `startedBy` names, else the worktree's one other session.
 - **Dispatched:** a worktree is dispatched when it has an implementer, a `Todo:` trailer in its commits (`git log origin/<base>..<branch> --format=%B | grep '^Todo: '`), or a saved-plan row whose slug its branch matches. Match it to its row by the trailer, else by the slug. Every other worktree is **not dispatched**: list it and leave it alone.
 - **Saved-plan rows with no worktree:** **merged** when the row's done marker is in `origin/<base>` (archiving an owner removes its worktree), else **not started**.
 
@@ -24,11 +24,11 @@ Give each dispatched worktree the first state whose test matches:
 | State | Test | Next step |
 |---|---|---|
 | **Merged** | its done marker is in `origin/<base>`, or its newest PR is merged | archive the owner session, if one is left; its implementer goes with it |
-| **Needs you** | the owner's or implementer's `state` is `needs_input` | answer it in that session. Name what waits: a plan approval, a permission, a question |
-| **Working** | the owner's or implementer's `state` is `working` | wait |
+| **Needs you** | any of the worktree's sessions has `state` `needs_input` | answer it in that session. Name what waits: a plan approval, a permission, a question |
+| **Working** | any of the worktree's sessions has `state` `working` | wait |
 | **PR open** | its newest PR is open | `/merge-prs <PR>`, with its verdict |
 | **PR closed** | its newest PR is closed without a merge | the user reopens it or drops the todo |
-| **Handed over** | `landing-note.md` exists | the user ships it from the owner session with the tool on the note's **Next:** line |
+| **Handed over** | `landing-note.md` exists | without a ship session: click the ship card in the owner session. With one: it has stopped, so the user opens it |
 | **Missed wake-up** | the implementer's `lastActivityAt` is later than the owner's, and the owner is `live: false` or the implementer's last activity is over 2 minutes old | nudge the owner (step 3) |
 | **Owner stopped** | any other owner session, in any `state` or none | read its last message (`list_events`, `limit: 3`) and give the gist: a question for the user, a failure, or `/land`'s "Ship it?". If it waits on an implementer that is not working, read the implementer's last message too: the implementer has stopped, and the user opens it |
 | **No owner** | no owner session in this worktree | nothing: its sessions are archived, or older than the list reaches |
