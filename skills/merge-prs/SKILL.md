@@ -40,8 +40,14 @@ Read `CLAUDE.md` / `AGENTS.md` / `README.md` / CI config (`.github/workflows/*`)
 
 Run `scripts/pr_overview.py [PR ...] [--repo owner/name]` from the checkout. For each PR it shows CI, mergeability, whether it sits on the base tip, its merge commits and the version it claims. It also lists the files the PRs share, and which files would conflict for each pair and for each PR against the base (`git merge-tree`: no checkout, nothing written).
 
+A PR opened by `/land` carries a `## Landing note` in its body (`gh pr view N --json body`). Under the overview, show one row per PR from it:
+
+| PR | Verdict | What was wrong | Figures | Left open |
+
+Shorten each field to a line without changing its meaning, and keep the verdict word as written. A PR without a landing note shows `—` in each field. For a landed PR, this table is how the user reviews it.
+
 - **Numbers given:** use that order. Still run the overview to spot a draft, red CI or a PR that is already merged.
-- **No numbers:** propose open, non-draft PRs with green CI. Put a PR before the PRs that build on it, then go oldest first. Show the overview and ask the user to confirm the set and order. "Reviewed" is theirs to say, since many repos have no formal GitHub reviews.
+- **No numbers:** propose open, non-draft PRs with green CI. Put a PR before the PRs that build on it, then go oldest first. List a PR whose verdict is `look first` apart from the proposal, with the line that says what to look at. Show the overview and the landing table, and ask the user to confirm the set and order. "Reviewed" is theirs to say, since many repos have no formal GitHub reviews.
 
 Done when you have an ordered list the user named or confirmed.
 
