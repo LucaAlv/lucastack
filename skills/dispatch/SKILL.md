@@ -1,8 +1,8 @@
 ---
 name: dispatch
-description: Triage the next todos (TODOS.md or GitHub issues), map dependencies and parallel waves, then start one owner session per picked todo, which plans, delegates and lands it.
+description: Triage the next todos (TODOS.md or GitHub issues), map dependencies and parallel waves, then start one owner session per picked todo, which plans, delegates and lands it. `sweep` shows where every dispatched todo stands and nudges owners the app failed to wake.
 disable-model-invocation: true
-argument-hint: "[issues | #12 #15 | 3 5 | wave 2]"
+argument-hint: "[issues | #12 #15 | 3 5 | wave 2 | sweep]"
 ---
 
 # Dispatch
@@ -11,11 +11,11 @@ Turn the project's open todos into running owner sessions, with one decision fro
 
 Dispatch is one-shot. Once the owners run, this session has nothing left to do. It detaches them so their turns stop waking it, and the user can archive it. A later wave starts with `/dispatch wave N` in a fresh session, which reads the saved plan.
 
-Arguments: `$ARGUMENTS`. `issues` → GitHub issues only. `#12` → that GitHub issue. A bare number → that row of the saved plan; with no saved plan, the Nth open item in `TODOS.md`. `wave N` → that wave of the saved plan: re-check its blockers' done markers and its file collisions against the branches now in flight, update each saved brief's Where line, then go to step 3 with those rows. With no saved plan, triage again. Empty → the next open todos.
+Arguments: `$ARGUMENTS`. `issues` → GitHub issues only. `#12` → that GitHub issue. A bare number → that row of the saved plan; with no saved plan, the Nth open item in `TODOS.md`. `wave N` → that wave of the saved plan: re-check its blockers' done markers and its file collisions against the branches now in flight, update each saved brief's Where line, then go to step 3 with those rows. With no saved plan, triage again. `sweep` → read `sweep.md` in this skill's folder and follow it instead of the steps below. Empty → the next open todos.
 
 Terms used below:
 
-- **Base**: the branch checked out in the main checkout (`git branch --show-current`). New sessions are cut from it.
+- **Base**: the branch checked out in the main checkout (`git branch --show-current`). New sessions are cut from it. `/merge-prs` merges on GitHub, so before step 1 run `git fetch origin`. If base is behind `origin/<base>` and the main checkout is clean, fast-forward it with `git pull --ff-only`, so done markers and new worktrees include every merge. If it cannot fast-forward, tell the user how many commits base lags.
 - **Saved plan**: `$(git rev-parse --git-common-dir)/dispatch-plan.md`. It lives inside `.git`, so it is never committed and every worktree sees it.
 - **Done marker**: every dispatched branch ends its commit messages with the trailer `Todo: #12` or `Todo: TODOS.md "<title as written>"`, followed by ` (item 5)` or ` (items 3 and 4)` when the todo is only some items of an entry. `git log <base> --format=%B | grep '^Todo: '` lists every marker in base. A todo is **merged** when one of those lines equals its marker exactly, so a merged `(item 5)` leaves the entry's other items open. One command covers every todo, and it survives deleted branches and squash merges.
 - **Owner**: the session started for one todo. It runs `/own`: it plans by the todo's gate, starts a fresh implementer session in its worktree, then lands the branch with `/land`. Landing opens the PR for a small diff, or hands a large one to the user, with a plain-language landing note either way.
@@ -150,4 +150,4 @@ You are this todo's owner: run /own.
 
 The template has been through `/sharpen-brief`. Source text comes first because long quoted material belongs before the task. Each constraint carries its reason, so the session can apply it to cases the brief did not foresee. `/own` passes the lines from Task to If stuck on to the implementer verbatim, so they address whoever writes the code.
 
-Done when every picked, unblocked todo has a running owner or a card, every owner this session started is detached, and the user has a final list: the owner session for each todo (with its gate and landing), held todos with their blockers, and merged todos that are still open. End with one line saying this session is done and can be archived.
+Done when every picked, unblocked todo has a running owner or a card, every owner this session started is detached, and the user has a final list: the owner session for each todo (with its gate and landing), held todos with their blockers, and merged todos that are still open. End with one line saying this session is done and can be archived, and that `/dispatch sweep`, run later from a session in the main checkout (this one works), shows where every todo stands and nudges any owner the app failed to wake.

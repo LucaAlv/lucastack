@@ -6,7 +6,7 @@ Each skill lives in `skills/<name>/` and is symlinked into `~/.claude/skills/<na
 
 | Skill | What it does |
 |---|---|
-| [`dispatch`](skills/dispatch/SKILL.md) | Triage the next todos (`TODOS.md` or GitHub issues), map dependencies and parallel waves, then start one owner session per picked todo (`/own`), detach it and stop. |
+| [`dispatch`](skills/dispatch/SKILL.md) | Triage the next todos (`TODOS.md` or GitHub issues), map dependencies and parallel waves, then start one owner session per picked todo (`/own`), detach it and stop. `/dispatch sweep` later shows where every todo stands and nudges owners the app failed to wake. |
 | [`own`](skills/own/SKILL.md) | Own one dispatched todo from plan to landing: plan it by its gate, start a fresh implementer session in the same worktree, then land the branch with `/land`. Dispatch's brief starts it. |
 | [`land`](skills/land/SKILL.md) | Land a finished branch: check it against its task, run a fresh-eyes review, fix real bugs, then open the PR for a small diff or hand a large one over, with a plain-language landing note either way. Reads the project's rules from the landing doc its `CLAUDE.md` points to. Use it on any finished branch, dispatched or not. |
 | [`merge-prs`](skills/merge-prs/SKILL.md) | Merge reviewed PRs one after another (`/merge-prs 249 250 251`): scan for conflicts that need a decision before merging anything, combine each PR with what landed before it (preparing the next while CI runs), renumber versions, test each tree once and wait for CI before each merge. |

@@ -44,16 +44,16 @@ If the start is refused, propose the same session with `initiation: "own_initiat
 
 No session-starting tool (plain CLI): implement the plan yourself, as the brief's How line says, write the report file, and go to step 3.
 
-Then end your turn. The app wakes you when the implementer ends a turn. Waiting costs nothing.
+Then end your turn. The app wakes you when the implementer ends a turn, unless it has stopped your process by then. So end with one line for the user: if the implementer finishes and this session stays quiet, say `land it` here, or run `/dispatch sweep` from a session in the main checkout. Waiting costs nothing.
 
 Done when the implementer is running or its card is shown, and your turn has ended.
 
 ## 3. When the implementer reports
 
-The wake-up note quotes only the start of the implementer's last message. Read `land-report.md` if it exists, and the whole last message with `mcp__ccd_session_mgmt__list_events` (find the implementer's `local_…` id with `list_sessions` `{"linked": true}`).
+A wake-up, a message from `/dispatch sweep`, or the user's `land it` all mean the implementer ended a turn. The wake-up note quotes only the start of the implementer's last message. Read `land-report.md` if it exists, and the whole last message with `mcp__ccd_session_mgmt__list_events` (find the implementer's `local_…` id with `list_sessions` `{"linked": true}`).
 
 - **Still working** (no `land-report.md`, and the message says work is under way, such as a test run in the background): end your turn and wait for the next wake-up.
-- **Finished** (`land-report.md` exists and its commits are on the branch): run `/land`. The brief's Landing line decides whether `/land` may ship.
+- **Finished** (`land-report.md` exists and its commits are on the branch): run `/land`. The brief's Landing line decides whether `/land` may ship. If the branch already has a PR or a `landing-note.md`, `/land` has run: report its result instead of landing twice.
 - **Stopped with a question:** if the brief, the plan or the code settles it, answer with `SendMessage` to the implementer's `local_…` session id and end your turn. Otherwise end your turn with the question for the user: both readings, and what each would change.
 - **Failed or stalled** (no commits, an error, a context limit): tell the user what happened, what is on the branch and what is left.
 
