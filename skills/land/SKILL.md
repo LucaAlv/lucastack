@@ -96,7 +96,7 @@ Then put that tool one click away: propose a **ship session** with `mcp__ccd_ses
 
 - `initiation: "own_initiative"`. A turn opened by a wake-up or another session's message cannot start a session, but it can propose one, and the card waits in this session until the user clicks it.
 - `context: "fresh"`, `use_worktree: false`, so it works on this branch in this worktree.
-- `effort`: `high`, or your own when that is lower, since a session cannot start one above itself. Omit `model`.
+- `effort`: `high`, or your own when that is lower, since a session cannot start one above itself. Read your own with `mcp__ccd_session_mgmt__get_session` (`"self"`); if it shows none, omit `effort`, so the session inherits yours. Omit `model`.
 - `title`: `Ship: <the task in a few words>`. `name`: `-ship` after the branch's slug, cut to 24 characters of `[a-z0-9-]` in all.
 - `background`: the project's goal in two sentences, and that `/land` reviewed this branch and handed it over.
 - `prompt`:

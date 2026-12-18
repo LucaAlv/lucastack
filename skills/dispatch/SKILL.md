@@ -40,9 +40,9 @@ For every todo decide:
 
 - **Needs first**: a *hard* dependency (it consumes a schema, API, component or refactor another todo produces), or a *file collision* (two todos editing the same files cannot share a wave; serialize them). Check against **every** open todo, not only this batch. A blocker that is in flight or outside the batch still blocks ("waits on #9, in flight"). A dependency is met only when the blocker is merged. Soft "nicer after" orderings go in notes, not in the graph.
 - **Wave**: wave 1 = no unmet dependencies. Wave N = depends only on waves below N.
-- **Routing**: implementer, gate, landing and skills, from the tables below.
+- **Routing**: owner effort, implementer, gate, landing and skills, from the rules below.
 
-Done when every todo has all six columns and the graph has no cycles (a cycle means a todo must be split; say so).
+Done when every todo has all seven columns and the graph has no cycles (a cycle means a todo must be split; say so).
 
 ### Implementer and owner
 
@@ -50,7 +50,7 @@ Pick the model and the effort separately. The model follows how much is left to 
 
 | Model | When |
 |---|---|
-| **Sonnet** | the todo says what to build, and the code has a pattern to copy. This includes UI built from existing components |
+| **Sonnet** | nothing is left to decide: the todo, or a pattern in the code to copy, settles what to build. This includes UI built from existing components, and a fully specified change with no pattern to copy |
 | **Opus** | something is left to decide: an ambiguous spec, a new data model or architecture, a bug with unknown cause, a new design direction |
 
 | Effort | When |
@@ -65,11 +65,11 @@ The brief's Implementer line carries the exact model id (Sonnet = the current So
 
 The owner always runs on Opus, because it plans and reviews. Its **owner effort** is `high` for a Human-approved gate, else `medium`, raised to its implementer's effort when that is higher.
 
-A started session cannot exceed its starter's model or effort, so you cap the owners and each owner caps its implementer. Before the table, read your own model and effort: `get_session("self")` in the desktop app, else `$CLAUDE_EFFORT` and the model id in your system prompt. Show a capped row as `Opus/xhigh → high (capped)`.
+A started session cannot exceed its starter's model or effort, so you cap the owners and each owner caps its implementer. Before the table, read your own model and effort: `get_session("self")` in the desktop app, else `$CLAUDE_EFFORT` and the model id in your system prompt. Show every capped value with its cap, the owner's as well as the implementer's: `high → medium (capped)` under Owner, `Opus/xhigh → high (capped)` under Implementer.
 
 ### Stakes and plan gate
 
-A todo is **high-stakes** when it is irreversible or security-relevant (migrations, auth, payments, concurrency), or when a fix for it already failed. High stakes set the gate and the landing, not the effort.
+A todo is **high-stakes** when it is irreversible or security-relevant (migrations, auth, payments, concurrency), or when a fix for it already failed. High stakes set the gate and the landing. They do not raise the implementer's effort by themselves: that comes from the effort table, where a failed fix, or an irreversible change that tests cannot fully check, earns `xhigh`.
 
 | Gate | When |
 |---|---|
@@ -101,9 +101,9 @@ Plan review skills, named in the brief's Gate line: `/plan-eng-review` always. A
 
 Show one table, waves in order:
 
-| # | Todo | Source | Needs first | Wave | Implementer | Gate | Landing | Skills |
+| # | Todo | Source | Needs first | Wave | Owner | Implementer | Gate | Landing | Skills |
 
-Under it, one line per row above `medium`, saying what earns it: for `high` the difficulty and the file it sits in, for `xhigh` the fix that failed or the step that cannot be undone. A row whose line cannot say goes back to `medium`. Then one line per other non-obvious call (why Opus, why a human gate, why `you`, which file collision serialized two todos). Then end your turn with one question as its last line, in plain text: start wave 1 (recommended), or change something. If any row is capped, add a third option: raise my effort first (you cannot raise your own, so the user does it in the model picker and runs `/dispatch` again). Picking specific todos or changing routing goes in the answer (for example `3 5 7`, or `4: Opus/xhigh, human gate, landing you`).
+Owner is the owner effort. Under the table, one line per implementer above `medium`, saying what earns it: for `high` the difficulty and the file it sits in, for `xhigh` the fix that failed or the step that cannot be undone. An implementer whose line cannot say goes back to `medium`, and its owner effort is recomputed. Then one line per other non-obvious call (why Opus, why a human gate, why `you`, which file collision serialized two todos). Then end your turn with one question as its last line, in plain text: start wave 1 (recommended), or change something. If any owner or implementer is capped, add a third option: raise my effort first (you cannot raise your own, so the user does it in the model picker and runs `/dispatch` again). Picking specific todos or changing routing goes in the answer (for example `3 5 7`, or `4: Opus/xhigh, human gate, landing you`).
 
 Ask in plain text, without `AskUserQuestion`: the app refuses session starts in a turn opened by a subagent's notification, and an answer given inside that turn does not change that. The user's reply opens a turn of their own, where starts work. Keep the filled briefs ready so the starts go out at once.
 
