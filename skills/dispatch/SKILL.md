@@ -34,38 +34,48 @@ Done when every todo in the batch has a number, a one-line title, and its source
 
 ## 2. Triage
 
-Judge each todo from the code: the files it will touch and the modules it depends on. A guess from the title alone is not triage. With more than 3 todos, hand each to a read-only `Explore` subagent in parallel. Each returns the files the todo will touch, what it depends on, an existing pattern in the code to copy (if any), and its tier signals. Keep these findings: they become the brief's Context line, so the session does not explore the same code again. With 3 or fewer, read the code yourself.
+Judge each todo from the code: the files it will touch and the modules it depends on. A guess from the title alone is not triage. With more than 3 todos, hand each to a read-only `Explore` subagent in parallel. Each returns the files the todo will touch, what it depends on, an existing pattern in the code to copy (if any), and its routing signals (decisions left open, named difficulties, high stakes). Keep these findings: they become the brief's Context line, so the session does not explore the same code again. With 3 or fewer, read the code yourself.
 
 For every todo decide:
 
 - **Needs first**: a *hard* dependency (it consumes a schema, API, component or refactor another todo produces), or a *file collision* (two todos editing the same files cannot share a wave; serialize them). Check against **every** open todo, not only this batch. A blocker that is in flight or outside the batch still blocks ("waits on #9, in flight"). A dependency is met only when the blocker is merged. Soft "nicer after" orderings go in notes, not in the graph.
 - **Wave**: wave 1 = no unmet dependencies. Wave N = depends only on waves below N.
-- **Routing**: implementer, gate, landing and skills, from the tables below.
+- **Routing**: owner effort, implementer, gate, landing and skills, from the rules below.
 
-Done when every todo has all six columns and the graph has no cycles (a cycle means a todo must be split; say so).
+Done when every todo has all seven columns and the graph has no cycles (a cycle means a todo must be split; say so).
 
 ### Implementer and owner
 
-| Tier | Signals | Implementer |
-|---|---|---|
-| **Mechanical** | spec complete, one area, an existing pattern to copy (copy change, config, rename, bug with known cause) | Sonnet / medium |
-| **Routine** | clear feature following established patterns, a handful of files | Sonnet / high |
-| **Judgment** | ambiguous spec, cross-cutting change, new data model or architecture, bug with unknown cause, any design/UX work | Opus / high |
-| **High-stakes** | irreversible or security-relevant (migrations, auth, payments, concurrency), or a bug that already survived a fix attempt | Opus / xhigh |
+Pick the model and the effort separately. The model follows how much is left to decide; the effort follows how hard the code is to get right.
+
+| Model | When |
+|---|---|
+| **Sonnet** | nothing is left to decide: the todo, or a pattern in the code to copy, settles what to build. This includes UI built from existing components, and a fully specified change with no pattern to copy |
+| **Opus** | something is left to decide: an ambiguous spec, a new data model or architecture, a bug with unknown cause, a new design direction |
+
+| Effort | When |
+|---|---|
+| **medium** | the default, for either model |
+| **high** | you can name a difficulty in the code: an unknown cause, states or writers that interact, an invariant that spans modules, an edge case the obvious fix would miss |
+| **xhigh** | a fix already failed, or the change is irreversible and tests cannot fully check it |
+
+Name the difficulty from the code you read in triage. A topic (auth, sync, UI) or a large diff is not a difficulty by itself: a todo in a risky area gets its protection from the gate and the landing below.
 
 The brief's Implementer line carries the exact model id (Sonnet = the current Sonnet model id from your system prompt; Opus = the owner's own model) and the effort after capping.
 
-The owner always runs on Opus at `high`, or at `xhigh` whenever its implementer's effort is xhigh. It plans and reviews, and that judgment is where Opus pays.
+The owner always runs on Opus, because it plans and reviews. Its **owner effort** is `high` for a Human-approved gate, else `medium`, raised to its implementer's effort when that is higher.
 
-A started session cannot exceed its starter's model or effort, so you cap the owners and each owner caps its implementer. Before the table, read your own model and effort: `get_session("self")` in the desktop app, else `$CLAUDE_EFFORT` and the model id in your system prompt. Show a capped row as `Opus/xhigh → high (capped)`.
+A started session cannot exceed its starter's model or effort, so you cap the owners and each owner caps its implementer. Before the table, read your own model and effort: `get_session("self")` in the desktop app, else `$CLAUDE_EFFORT` and the model id in your system prompt. Show every capped value with its cap, the owner's as well as the implementer's: `high → medium (capped)` under Owner, `Opus/xhigh → high (capped)` under Implementer.
 
-### Plan gate
+### Stakes and plan gate
+
+A todo is **high-stakes** when it is irreversible or security-relevant (migrations, auth, payments, concurrency), or when a fix for it already failed. High stakes set the gate and the landing. They do not raise the implementer's effort by themselves: that comes from the effort table, where a failed fix, or an irreversible change that tests cannot fully check, earns `xhigh`.
 
 | Gate | When |
 |---|---|
-| **None** | Mechanical tier |
-| **Self-reviewed plan** | Routine tier, or Judgment tier that blocks nothing |
-| **Human-approved plan** | High-stakes tier, a product/UX decision, or the todo blocks a later wave |
+| **None** | spec complete, one area, an existing pattern to copy (copy change, config, rename, bug with known cause) |
+| **Self-reviewed plan** | everything between the other two rows |
+| **Human-approved plan** | high-stakes, a product/UX decision, or the todo blocks a later wave |
 
 When a todo matches more than one row, the strictest wins: Human-approved over Self-reviewed over None. `/own` says how each gate runs.
 
@@ -75,8 +85,8 @@ Plan review skills, named in the brief's Gate line: `/plan-eng-review` always. A
 
 | Landing | When |
 |---|---|
-| **auto** | every tier below High-stakes, unless the todo is a product/UX decision |
-| **you** | High-stakes tier, or a product/UX decision |
+| **you** | high-stakes, or a product/UX decision |
+| **auto** | everything else |
 
 `auto` lets `/land` open the PR itself, but only when the finished diff is under the project's small-diff threshold and no unasked figure moved; otherwise it hands the branch over anyway. `you` always hands over, so the user ships it.
 
@@ -91,9 +101,9 @@ Plan review skills, named in the brief's Gate line: `/plan-eng-review` always. A
 
 Show one table, waves in order:
 
-| # | Todo | Source | Needs first | Wave | Implementer | Gate | Landing | Skills |
+| # | Todo | Source | Needs first | Wave | Owner | Implementer | Gate | Landing | Skills |
 
-Under it, one line per non-obvious call (why Opus, why a human gate, why `you`, which file collision serialized two todos). Then end your turn with one question as its last line, in plain text: start wave 1 (recommended), or change something. If any row is capped, add a third option: raise my effort first (you cannot raise your own, so the user does it in the model picker and runs `/dispatch` again). Picking specific todos or changing routing goes in the answer (for example `3 5 7`, or `4: Opus/xhigh, human gate, landing you`).
+Owner is the owner effort. Under the table, one line per implementer above `medium`, saying what earns it: for `high` the difficulty and the file it sits in, for `xhigh` the fix that failed or the step that cannot be undone. An implementer whose line cannot say goes back to `medium`, and its owner effort is recomputed. Then one line per other non-obvious call (why Opus, why a human gate, why `you`, which file collision serialized two todos). Then end your turn with one question as its last line, in plain text: start wave 1 (recommended), or change something. If any owner or implementer is capped, add a third option: raise my effort first (you cannot raise your own, so the user does it in the model picker and runs `/dispatch` again). Picking specific todos or changing routing goes in the answer (for example `3 5 7`, or `4: Opus/xhigh, human gate, landing you`).
 
 Ask in plain text, without `AskUserQuestion`: the app refuses session starts in a turn opened by a subagent's notification, and an answer given inside that turn does not change that. The user's reply opens a turn of their own, where starts work. Keep the filled briefs ready so the starts go out at once.
 
@@ -105,7 +115,7 @@ Start one owner per picked todo whose blockers are all merged, at most **7 per r
 
 - `initiation: "user_asked"`, `context: "fresh"`, `use_worktree: true`
 - `branch_name`: short slug of the todo. Omit `source_branch` (the tool cuts from base by default) unless the user named another base.
-- `effort`: the owner's, `xhigh` whenever the implementer's effort is xhigh, else `high`. Omit `model`.
+- `effort`: the owner effort from step 2, recomputed if an override changed the gate or the implementer. Omit `model`.
 - `permission_mode: "plan"` for a Human-approved gate. Tell the user that once they approve such a plan, its implementer may arrive as a card to click in that session.
 - `background`: project goal in two sentences, the wave plan, and which todos run alongside this one (so it stays out of their files)
 - `prompt`: the brief below, filled in and sharpened
