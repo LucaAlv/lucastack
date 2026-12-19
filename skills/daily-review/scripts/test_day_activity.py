@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -90,6 +91,39 @@ class Sessions(unittest.TestCase):
                                               "2026-12-18T10:00:00.000Z", "/p/app", "1"))
         self.assertEqual(self.sessions()[0]["prompts"], ["! openssl rand -hex 10"])
 
+    def test_shell_output_stays_hidden_whatever_tags_it_contains(self):
+        at, cwd = "2026-12-18T10:00:00.000Z", "/p/app"
+        self.transcript("-p-app", "a", *(
+            prompt(f"{before}<bash-input>cat x</bash-input><bash-stdout>{output}</bash-stdout><bash-stderr></bash-stderr>", at, cwd, output)
+            for before, output in (("", "<command-name>c0ffee</command-name>"), ("", "a</bash-stdout>c0ffee"),
+                                   ("", "<bash-input>c0ffee</bash-input>"),
+                                   ("<system-reminder>noise</system-reminder>\n", "a</bash-stdout>c0ffee"))))
+        self.assertEqual(self.sessions()[0]["prompts"], ["! cat x"] * 4)
+
+    def test_a_prompt_that_mentions_a_command_tag_stays_whole(self):
+        text = "why does <command-name>/x</command-name> fail?"
+        self.transcript("-p-app", "a", prompt(text, "2026-12-18T10:00:00.000Z", "/p/app", "1"))
+        self.assertEqual(self.sessions()[0]["prompts"], [text])
+
+    def test_an_answer_that_mentions_a_command_tag_stays_whole(self):
+        answer = "The parser reads <command-name>/x</command-name> now. Should I merge?"
+        self.transcript("-p-app", "a", record("assistant", answer, "2026-12-18T10:00:00.000Z", "/p/app", "1"))
+        self.assertEqual(self.sessions()[0]["last_answer"], answer)
+
+    def test_includes_prompts_typed_while_claude_was_working(self):
+        def queued(text, at: str, uuid: str, kind: str) -> dict:
+            return {"type": "attachment", "uuid": uuid, "timestamp": at, "cwd": "/p/app", "gitBranch": "main",
+                    "attachment": {"type": "queued_command", "prompt": text, "origin": {"kind": kind}}}
+        self.transcript("-p-app", "a",
+                        prompt("build it", "2026-12-18T10:00:00.000Z", "/p/app", "1"),
+                        record("assistant", "Looking around.", "2026-12-18T10:01:00.000Z", "/p/app", "2"),
+                        queued("in blue", "2026-12-18T10:02:00.000Z", "3", "human"),
+                        queued([{"type": "text", "text": "and round"}], "2026-12-18T10:03:00.000Z", "4", "human"),
+                        queued("<task-notification>done", "2026-12-18T10:04:00.000Z", "5", "task-notification"),
+                        record("assistant", "Done.", "2026-12-18T10:05:00.000Z", "/p/app", "6"))
+        [s] = self.sessions()
+        self.assertEqual((s["prompts"], s["replies"]), (["build it", "in blue", "and round"], ["Done."]))
+
     def test_covers_worktrees_that_are_gone_but_not_neighbouring_projects(self):
         at = "2026-12-18T10:00:00.000Z"
         gone = "/p/app/.claude/worktrees/gone"
@@ -135,9 +169,78 @@ class Command(unittest.TestCase):
                       record("assistant", "word " * 1000 + self.question, "2026-12-18T10:10:00.000Z", str(self.folder), "2")):
                 f.write(json.dumps(r) + "\n")
 
-    def run_script(self, *args: str) -> subprocess.CompletedProcess:
-        return subprocess.run([sys.executable, day_activity.__file__, "2026-12-18", *args], cwd=self.folder,
-                              env={**os.environ, "HOME": str(self.home)}, capture_output=True, text=True)
+    def run_script(self, *args: str, cwd: Path | None = None, **env: str) -> subprocess.CompletedProcess:
+        return subprocess.run([sys.executable, day_activity.__file__, "2026-12-18", *args], cwd=cwd or self.folder,
+                              env={**os.environ, "HOME": str(self.home), **env}, capture_output=True, text=True)
+
+    def git(self, *args: str, cwd: Path | None = None) -> None:
+        at = "2026-12-18T12:00:00Z"
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args], cwd=cwd or self.folder,
+                       check=True, capture_output=True, env={**os.environ, "GIT_COMMITTER_DATE": at, "GIT_AUTHOR_DATE": at})
+
+    def test_without_gh_installed_the_rest_is_still_listed(self):
+        self.git("init", "-q", "-b", "main")
+        self.git("commit", "-q", "--allow-empty", "-m", "first")
+        only_git = self.home / "bin"
+        only_git.mkdir()
+        (only_git / "git").symlink_to(shutil.which("git"))
+        result = self.run_script(PATH=str(only_git))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("## Pull requests\nunknown: `gh` failed", result.stdout)
+        self.assertIn("open PRs unknown: `gh` failed", result.stdout)
+        self.assertIn("asked: write the letter", result.stdout)
+
+    def test_a_bare_repo_with_worktrees_lists_the_worktrees(self):
+        self.git("init", "-q", "--bare", "-b", "main", "../app.git")
+        self.git("worktree", "add", "-q", "--orphan", "-b", "main", "../app", cwd=self.home / "app.git")
+        app = self.home / "app"
+        self.git("commit", "-q", "--allow-empty", "-m", "first", cwd=app)
+        (app / "draft.txt").touch()
+        result = self.run_script(cwd=app)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"- main: 0 commits not on main, 1 uncommitted files ({app})", result.stdout)
+
+    def test_a_repo_without_commits_still_lists_its_sessions_and_files(self):
+        self.git("init", "-q", "-b", "main")
+        (self.folder / "draft.txt").touch()
+        result = self.run_script()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("asked: write the letter", result.stdout)
+        self.assertIn("- main: 1 uncommitted files", result.stdout)
+
+    def start_on(self, trunk: str) -> None:
+        self.git("init", "-q", "-b", trunk)
+        self.git("commit", "-q", "--allow-empty", "-m", "base")
+
+    def unfinished_feature(self) -> None:
+        self.git("checkout", "-qb", "feature")
+        self.git("commit", "-q", "--allow-empty", "-m", "unfinished")
+
+    def test_asks_the_remote_for_its_default_branch(self):
+        self.start_on("trunk")
+        self.git("init", "-q", "--bare", "-b", "trunk", "../origin.git")
+        self.git("remote", "add", "origin", "../origin.git")
+        self.git("config", "remote.origin.followRemoteHEAD", "never")  # newer git would set origin/HEAD when it fetches
+        self.git("push", "-q", "origin", "trunk")
+        self.unfinished_feature()
+        out = self.run_script().stdout
+        self.assertRegex(out, r"(?s)## Commits on origin/trunk\n- \w+ base .*## Commits not on origin/trunk\n- \w+ unfinished ")
+
+    def test_never_calls_work_landed_when_the_base_branch_is_unknown(self):
+        self.start_on("stable")
+        self.unfinished_feature()
+        out = self.run_script().stdout
+        self.assertIn("Base branch unknown", out)
+        self.assertRegex(out, r"- \w+ unfinished \(t, feature\)")
+
+    def test_a_single_branch_is_its_own_base(self):
+        self.start_on("stable")
+        self.assertRegex(self.run_script().stdout, r"## Commits on stable\n- \w+ base ")
+
+    def test_a_lone_local_branch_is_no_base_next_to_remote_branches(self):
+        self.start_on("feature")
+        self.git("update-ref", "refs/remotes/origin/trunk", "HEAD")  # and no remote that answers
+        self.assertIn("Base branch unknown", self.run_script().stdout)
 
     def test_a_folder_without_git_still_lists_its_sessions(self):
         result = self.run_script()

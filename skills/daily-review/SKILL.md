@@ -68,4 +68,4 @@ A last answer is a snapshot: a later session, commit or PR overrides it. Commits
 - **For a past day,** both sections hold only what that day left open and what is still open now. Check it against later PRs, sessions and the project's todo list. Work that started later belongs to another day's review.
 - **Length:** at most 450 words, even for a day with 25 sessions, so that it reads in two minutes. Give each piece one sentence, two for the most important one. Describe results in plain language. Counts of commits, lines and sessions are not results.
 
-If the list is empty, say that nothing happened on this project that day, and name the open work if there is any. If the script reports that `git fetch` or `gh` failed, say in one line what the review may be missing.
+If the list is empty, say that nothing happened on this project that day, and name the open work if there is any. If the script reports that `git fetch` or `gh` failed, say in one line what the review may be missing. If it reports the base branch as unknown, find out from the project's docs or the branches themselves where work lands before you call anything completed.

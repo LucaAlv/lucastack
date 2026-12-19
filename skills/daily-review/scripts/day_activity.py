@@ -22,9 +22,9 @@ from pathlib import Path
 
 DAY_STARTS = time(4)
 TRANSCRIPTS = Path.home() / ".claude" / "projects"
-INJECTED = re.compile(r"<(system-reminder|ide_opened_file|ide_selection|browser_instruction|bash-stdout|bash-stderr)>.*?</\1>", re.S)
+INJECTED = re.compile(r"\s*<(system-reminder|ide_opened_file|ide_selection|browser_instruction)>.*?</\1>", re.S)
 SHELL = re.compile(r"<bash-input>(.*?)</bash-input>", re.S)
-COMMAND = re.compile(r"<command-name>(.*?)</command-name>(?:\s*<command-args>(.*?)</command-args>)?", re.S)
+COMMAND = re.compile(r"(?:<command-message>.*?</command-message>\s*)?<command-name>(.*?)</command-name>(?:\s*<command-args>(.*?)</command-args>)?", re.S)
 
 
 def day_window(day: date) -> tuple[datetime, datetime]:
@@ -49,19 +49,34 @@ def records(path: Path) -> list[dict]:
     return found
 
 
+def is_queued_prompt(record: dict) -> bool:
+    """A prompt typed while Claude was working is stored only as an attachment, not as a `user` record."""
+    attachment = record.get("attachment") or {}
+    return attachment.get("type") == "queued_command" and (attachment.get("origin") or {}).get("kind") == "human"
+
+
 def text_of(record: dict) -> str:
-    content = record.get("message", {}).get("content", "")
+    content = record["attachment"]["prompt"] if is_queued_prompt(record) else record.get("message", {}).get("content", "")
     if isinstance(content, list):
         content = "\n".join(b.get("text", "") for b in content if b.get("type") == "text")
-    command = COMMAND.search(content)
+    if record["type"] == "assistant":
+        return content.strip()  # tags in an answer are just text it talks about
+    while injected := INJECTED.match(content):
+        content = content[injected.end():]
+    content = content.strip()
+    # Claude Code writes its own tags at the start of a record. Further in, they belong to what is quoted.
+    if content.startswith("<bash-"):  # keep the command only: its output can hold secrets
+        shell = SHELL.match(content)
+        return f"! {shell[1].strip()}" if shell else ""
+    command = COMMAND.match(content)
     if command:
         return " ".join(part.strip() for part in command.groups("") if part.strip())
-    return SHELL.sub(r"! \1", INJECTED.sub("", content)).strip()
+    return INJECTED.sub("", content).strip()
 
 
 def typed_by_user(record: dict) -> bool:
     """Claude Code also stores notifications, skill texts and peer messages as `user` records."""
-    return record["type"] == "user" and (record.get("origin") or {}).get("kind") == "human"
+    return is_queued_prompt(record) or record["type"] == "user" and (record.get("origin") or {}).get("kind") == "human"
 
 
 def starts_turn(record: dict) -> bool:
@@ -109,8 +124,8 @@ def sessions(roots: list[Path], window: tuple[datetime, datetime], store: Path =
     found, seen = [], set()
     for path in transcripts(roots, window, store):
         everything = records(path)
-        today = [r for r in everything if r.get("type") in ("user", "assistant") and in_window(r.get("timestamp"), window)
-                 and r.get("uuid") not in seen]  # a forked session starts with a copy of its parent's records
+        today = [r for r in everything if (r.get("type") in ("user", "assistant") or is_queued_prompt(r))
+                 and in_window(r.get("timestamp"), window) and r.get("uuid") not in seen]  # a forked session starts with a copy of its parent's records
         seen.update(r.get("uuid") for r in today)
         if not today or not belongs_to(today[0], roots):
             continue
@@ -141,13 +156,15 @@ def git(repo: Path, *args: str) -> str:
     return subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, text=True).stdout
 
 
-def commits(repo: Path, base: str, window: tuple[datetime, datetime]) -> list[dict]:
-    """Commits on any branch, local or remote, whose commit date is in the window, oldest first."""
+def commits(repo: Path, base: str | None, window: tuple[datetime, datetime]) -> list[dict]:
+    """Commits on any branch, local or remote, whose commit date is in the window, oldest first.
+
+    Without a base nothing counts as landed."""
     # --since-as-filter, not --since: that one stops at the first older commit it meets.
     dates = [f"--since-as-filter={window[0].isoformat()}", f"--until={window[1].isoformat()}"]
-    on_base = set(git(repo, "rev-list", *dates, base).split())
+    on_base = set(git(repo, "rev-list", *dates, base).split()) if base else set()
     log = git(repo, "log", "--reverse", "--source", "--no-merges", *dates,
-              "--format=%H%x1f%S%x1f%aI%x1f%cI%x1f%an%x1f%s", base, "--branches", "--remotes")
+              "--format=%H%x1f%S%x1f%aI%x1f%cI%x1f%an%x1f%s", *([base] if base else []), "--branches", "--remotes")
     found = []
     for line in log.splitlines():
         sha, ref, authored, committed, author, subject = line.split("\x1f", 5)
@@ -184,18 +201,43 @@ def events(items: list[dict], window: tuple[datetime, datetime]) -> list[dict]:
     return found
 
 
-def base_ref(repo: Path) -> str:
-    for ref in ("origin/HEAD", "origin/main", "origin/master", "main", "master"):
+def base_ref(repo: Path) -> str | None:
+    """The branch that work lands on. None when the repo doesn't tell."""
+    def remote_default() -> list[str]:
+        """Asked only when `origin/HEAD` is missing: `git remote add` with an older git doesn't set it."""
+        answer = subprocess.run(["git", "ls-remote", "--symref", "origin", "HEAD"], cwd=repo, capture_output=True, text=True)
+        return re.findall(r"^ref: refs/heads/(\S+)", answer.stdout)
+
+    def only_branch() -> list[str]:
+        branches = git(repo, "for-each-ref", "--format=%(refname)", "refs/heads", "refs/remotes").split()
+        return branches if len(branches) == 1 else []
+
+    def candidates():
+        yield "origin/HEAD"
+        yield from (f"origin/{name}" for name in remote_default())
+        yield from ("origin/main", "origin/master", "main", "master")
+        yield from only_branch()
+
+    for ref in candidates():
         if subprocess.run(["git", "rev-parse", "-q", "--verify", ref], cwd=repo, capture_output=True).returncode == 0:
             return git(repo, "rev-parse", "--abbrev-ref", ref).strip()
-    return "HEAD"
+    return None
 
 
 def worktrees(repo: Path) -> list[Path]:
-    """Every checkout of the project that still exists, the main one first."""
-    lines = git(repo, "worktree", "list", "--porcelain").splitlines()
-    paths = [Path(line.split(" ", 1)[1]) for line in lines if line.startswith("worktree ")]
+    """Every checkout of the project that still exists, the main one first. A bare repo has no files, so it is none."""
+    entries = [entry.splitlines() for entry in git(repo, "worktree", "list", "--porcelain").split("\n\n")]
+    paths = [Path(lines[0].split(" ", 1)[1]) for lines in entries if lines and "bare" not in lines]
     return [path for path in paths if path.is_dir()]
+
+
+def gh(repo: Path, *args: str) -> str | None:
+    """What `gh` printed. None when it failed or is not installed."""
+    try:
+        result = subprocess.run(["gh", *args], cwd=repo, capture_output=True, text=True)
+    except FileNotFoundError:
+        return None
+    return result.stdout if result.returncode == 0 else None
 
 
 def from_github(repo: Path, kind: str, fields: str, window: tuple[datetime, datetime]) -> list[dict] | None:
@@ -207,17 +249,15 @@ def from_github(repo: Path, kind: str, fields: str, window: tuple[datetime, date
         nodes { ... on %s { number title state createdAt closedAt %s } }
       }
     }""" % ({"pr": "PullRequest", "issue": "Issue"}[kind], fields)
-    name = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
-                          cwd=repo, capture_output=True, text=True)
-    if name.returncode != 0:
+    name = gh(repo, "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner")
+    if name is None:
         return None
     since = window[0].astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    result = subprocess.run(["gh", "api", "graphql", "--paginate", "-f", f"query={query}",
-                             "-f", f"search=repo:{name.stdout.strip()} is:{kind} updated:>={since}",
-                             "--jq", ".data.search.nodes[]"], cwd=repo, capture_output=True, text=True)
-    if result.returncode != 0:
+    nodes = gh(repo, "api", "graphql", "--paginate", "-f", f"query={query}",
+               "-f", f"search=repo:{name.strip()} is:{kind} updated:>={since}", "--jq", ".data.search.nodes[]")
+    if nodes is None:
         return None
-    items = [json.loads(line) for line in result.stdout.splitlines()]
+    items = [json.loads(line) for line in nodes.splitlines()]
     for item in items:
         item["commits"] = [node["commit"] for node in item.get("commits", {}).get("nodes", [])]
     return events(sorted(items, key=lambda item: item["number"]), window)
@@ -230,12 +270,11 @@ def state_now(item: dict, window: tuple[datetime, datetime]) -> str:
 
 
 def open_prs(repo: Path) -> list[str]:
-    result = subprocess.run(["gh", "pr", "list", "--limit", "100", "--json", "number,title,isDraft,headRefName"],
-                            cwd=repo, capture_output=True, text=True)
-    if result.returncode != 0:
+    listed = gh(repo, "pr", "list", "--limit", "100", "--json", "number,title,isDraft,headRefName")
+    if listed is None:
         return ["- open PRs unknown: `gh` failed"]
     return [f"- PR #{p['number']} open{' (draft)' if p['isDraft'] else ''}: {p['title']} ({p['headRefName']})"
-            for p in json.loads(result.stdout)]
+            for p in json.loads(listed)]
 
 
 def clip(text: str, limit: int) -> str:
@@ -272,7 +311,7 @@ def main() -> None:
     here = Path.cwd()
     in_git = subprocess.run(["git", "rev-parse"], cwd=here, capture_output=True).returncode == 0
     checkouts = worktrees(here) if in_git else [here]
-    active = sessions(checkouts, window)
+    active = sessions(checkouts or [here], window)
     if args.session:
         for s in active:
             if s["id"].startswith(tuple(args.session)):
@@ -283,11 +322,13 @@ def main() -> None:
         print("Not a git repository: only sessions are listed.")
         show_sessions(active)
         return
-    repo = checkouts[0]
+    repo = checkouts[0] if checkouts else here
     fetched = subprocess.run(["git", "fetch", "--quiet", "--all"], cwd=repo, capture_output=True).returncode == 0
     base = base_ref(repo)
 
-    print(f"# {repo.name}: {day:%A %Y-%m-%d}, {window[0]:%H:%M} to {window[1]:%H:%M} the next day; base {base}")
+    print(f"# {repo.name}: {day:%A %Y-%m-%d}, {window[0]:%H:%M} to {window[1]:%H:%M} the next day; base {base or 'unknown'}")
+    if not base:
+        print("Base branch unknown: the list can't tell which commits landed.")
     if not fetched:
         print("`git fetch` failed: remote branches may be out of date.")
 
@@ -295,7 +336,8 @@ def main() -> None:
                                   "commits(last: 100) { nodes { commit { committedDate authoredDate } } }", window)
     everything = commits(repo, base, window)
     found = without_merged_branches(everything, prs or [])
-    for title, landed in ((f"Commits on {base}", True), (f"Commits not on {base}", False)):
+    groups = ((f"Commits on {base}", True), (f"Commits not on {base}", False)) if base else (("Commits", False),)
+    for title, landed in groups:
         section(title, [f"- {c['sha']} {c['subject']} ({c['author']}{'' if landed else ', ' + c['branch']})"
                         + (" [written earlier, rebased or amended today]" if c["written_earlier"] else "")
                         for c in found if c["landed"] == landed])
@@ -312,10 +354,11 @@ def main() -> None:
     open_work = open_prs(repo)
     for path in checkouts:
         changed = len(git(path, "status", "--porcelain").splitlines())
-        ahead = int(git(path, "rev-list", "--count", f"{base}..HEAD"))
+        ahead = int(git(path, "rev-list", "--count", f"{base}..HEAD")) if base else 0
         if changed or ahead:
             branch = git(path, "branch", "--show-current").strip() or "detached"
-            open_work.append(f"- {branch}: {ahead} commits not on {base}, {changed} uncommitted files ({path})")
+            unlanded = f"{ahead} commits not on {base}, " if base else ""
+            open_work.append(f"- {branch}: {unlanded}{changed} uncommitted files ({path})")
     section("Open work right now", open_work)
 
 
