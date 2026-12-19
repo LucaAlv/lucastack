@@ -3,9 +3,10 @@
 
     day_activity.py [today | yesterday | YYYY-MM-DD] [--session ID ...]
 
-With --session it prints only those sessions' last three answers of the day, in full.
+With --session it prints only those sessions: the reply that closed each turn of the day, in full.
 
-Run it from any checkout or worktree of the project. A day runs from 04:00 to
+Run it from any checkout or worktree of the project, or from a folder without git,
+where it lists only sessions. A day runs from 04:00 to
 04:00 local time, so work past midnight counts towards the evening it belongs to.
 It runs `git fetch`; everything else only reads.
 """
@@ -21,8 +22,9 @@ from pathlib import Path
 
 DAY_STARTS = time(4)
 TRANSCRIPTS = Path.home() / ".claude" / "projects"
-INJECTED = re.compile(r"<(system-reminder|ide_opened_file|ide_selection)>.*?</\1>", re.S)
-COMMAND = re.compile(r"<command-name>(.*?)</command-name>\s*<command-args>(.*?)</command-args>", re.S)
+INJECTED = re.compile(r"<(system-reminder|ide_opened_file|ide_selection|browser_instruction|bash-stdout|bash-stderr)>.*?</\1>", re.S)
+SHELL = re.compile(r"<bash-input>(.*?)</bash-input>", re.S)
+COMMAND = re.compile(r"<command-name>(.*?)</command-name>(?:\s*<command-args>(.*?)</command-args>)?", re.S)
 
 
 def day_window(day: date) -> tuple[datetime, datetime]:
@@ -53,13 +55,31 @@ def text_of(record: dict) -> str:
         content = "\n".join(b.get("text", "") for b in content if b.get("type") == "text")
     command = COMMAND.search(content)
     if command:
-        return " ".join(part.strip() for part in command.groups() if part.strip())
-    return INJECTED.sub("", content).strip()
+        return " ".join(part.strip() for part in command.groups("") if part.strip())
+    return SHELL.sub(r"! \1", INJECTED.sub("", content)).strip()
 
 
 def typed_by_user(record: dict) -> bool:
     """Claude Code also stores notifications, skill texts and peer messages as `user` records."""
     return record["type"] == "user" and (record.get("origin") or {}).get("kind") == "human"
+
+
+def starts_turn(record: dict) -> bool:
+    """Skill texts and compaction summaries are `user` records too, but arrive in the middle of a turn."""
+    return record["type"] == "user" and bool(text_of(record)) and bool(
+        record.get("origin") or not (record.get("isMeta") or record.get("isCompactSummary")))
+
+
+def closing_replies(today: list[dict]) -> list[str]:
+    """The last answer of every turn: what the user read when the session stopped, without its progress notes."""
+    replies, latest = [], ""
+    for record in today:
+        if starts_turn(record) and latest:
+            replies.append(latest)
+            latest = ""
+        elif record["type"] == "assistant":
+            latest = text_of(record) or latest
+    return replies + [latest] if latest else replies
 
 
 def transcripts(roots: list[Path], window: tuple[datetime, datetime], store: Path) -> list[Path]:
@@ -95,12 +115,12 @@ def sessions(roots: list[Path], window: tuple[datetime, datetime], store: Path =
         if not today or not belongs_to(today[0], roots):
             continue
         titles = [r["customTitle"] for r in everything if r.get("type") == "custom-title"]
-        answers = [text_of(r) for r in today if r["type"] == "assistant" and text_of(r)]
+        replies = closing_replies(today)
         found.append({
             "title": titles[-1] if titles else "(untitled)",
             "prompts": [text_of(r) for r in today if typed_by_user(r) and text_of(r)],
-            "answers": answers,
-            "last_answer": answers[-1] if answers else "",
+            "replies": replies,
+            "last_answer": replies[-1] if replies else "",
             "start": parse_time(today[0]["timestamp"]).astimezone(),
             "end": parse_time(today[-1]["timestamp"]).astimezone(),
             "branch": today[-1].get("gitBranch") or "no branch",
@@ -127,16 +147,23 @@ def commits(repo: Path, base: str, window: tuple[datetime, datetime]) -> list[di
     dates = [f"--since-as-filter={window[0].isoformat()}", f"--until={window[1].isoformat()}"]
     on_base = set(git(repo, "rev-list", *dates, base).split())
     log = git(repo, "log", "--reverse", "--source", "--no-merges", *dates,
-              "--format=%H%x1f%S%x1f%aI%x1f%an%x1f%s", base, "--branches", "--remotes")
+              "--format=%H%x1f%S%x1f%aI%x1f%cI%x1f%an%x1f%s", base, "--branches", "--remotes")
     found = []
     for line in log.splitlines():
-        sha, ref, authored, author, subject = line.split("\x1f", 4)
+        sha, ref, authored, committed, author, subject = line.split("\x1f", 5)
         found.append({
             "sha": sha[:9], "subject": subject, "author": author, "landed": sha in on_base,
             "branch": re.sub(r"^refs/(heads|remotes)/", "", ref),
-            "written_earlier": parse_time(authored) < window[0],
+            "at": parse_time(committed), "written_earlier": parse_time(authored) < window[0],
         })
     return found
+
+
+def without_merged_branches(found: list[dict], prs: list[dict]) -> list[dict]:
+    """Drop the branch commits that landed through a PR; keep what was committed after its merge."""
+    merged = {p["headRefName"]: parse_time(p["mergedAt"]) for p in prs if p["mergedAt"] and not p["isCrossRepository"]}
+    return [c for c in found if c["landed"] or c["branch"].removeprefix("origin/") not in merged
+            or c["at"] > merged[c["branch"].removeprefix("origin/")]]
 
 
 def events(items: list[dict], window: tuple[datetime, datetime]) -> list[dict]:
@@ -147,9 +174,11 @@ def events(items: list[dict], window: tuple[datetime, datetime]) -> list[dict]:
                     if in_window(item.get(field), window)]
         if "merged" in happened:  # GitHub also closes a PR when it merges it
             happened = [name for name in happened if name != "closed"]
-        made = sum(in_window(c["committedDate"], window) for c in item.get("commits", []))
+        made = [c for c in item.get("commits", []) if in_window(c["committedDate"], window)]
         if made:  # the only trace of the day once a branch is squash-merged and deleted
-            happened.append(f"{made} commit{'s' if made > 1 else ''}")
+            earlier = sum(parse_time(c["authoredDate"]) < window[0] for c in made)  # only rebased or amended that day
+            happened.append(f"{len(made)} commit{'s' if len(made) > 1 else ''}"
+                            + (f", {earlier} written earlier" if earlier else ""))
         if happened:
             found.append({**item, "events": happened})
     return found
@@ -219,6 +248,12 @@ def section(title: str, lines: list[str] | None) -> None:
     print("\n".join(lines) if lines else "none" if lines is not None else "unknown: `gh` failed")
 
 
+def show_sessions(active: list[dict]) -> None:
+    section("Sessions", [f"### {s['start']:%H:%M}-{s['end']:%H:%M} {s['title']} ({s['branch']})\n"
+                         + "".join(f"- asked: {clip(p, 250)}\n" for p in s["prompts"])
+                         + f"- last answer: {' '.join(s['last_answer'].split()) or '(none)'}\n- id: {s['id'][:8]}" for s in active])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("day", nargs="?", default="today")
@@ -235,13 +270,18 @@ def main() -> None:
     window = day_window(day)
 
     here = Path.cwd()
-    if subprocess.run(["git", "rev-parse"], cwd=here, capture_output=True).returncode != 0:
-        sys.exit("Not in a git repository: run this from the project's folder.")
-    checkouts = worktrees(here)
+    in_git = subprocess.run(["git", "rev-parse"], cwd=here, capture_output=True).returncode == 0
+    checkouts = worktrees(here) if in_git else [here]
+    active = sessions(checkouts, window)
     if args.session:
-        for s in sessions(checkouts, window):
+        for s in active:
             if s["id"].startswith(tuple(args.session)):
-                print(f"# {s['title']} ({s['id'][:8]})\n\n" + "\n\n---\n\n".join(s["answers"][-3:]) + "\n")
+                print(f"# {s['title']} ({s['id'][:8]})\n\n" + "\n\n---\n\n".join(s["replies"]) + "\n")
+        return
+    if not in_git:
+        print(f"# {here.name}: {day:%A %Y-%m-%d}, {window[0]:%H:%M} to {window[1]:%H:%M} the next day")
+        print("Not a git repository: only sessions are listed.")
+        show_sessions(active)
         return
     repo = checkouts[0]
     fetched = subprocess.run(["git", "fetch", "--quiet", "--all"], cwd=repo, capture_output=True).returncode == 0
@@ -251,22 +291,23 @@ def main() -> None:
     if not fetched:
         print("`git fetch` failed: remote branches may be out of date.")
 
-    found = commits(repo, base, window)
+    prs = from_github(repo, "pr", "mergedAt headRefName isCrossRepository additions deletions "
+                                  "commits(last: 100) { nodes { commit { committedDate authoredDate } } }", window)
+    everything = commits(repo, base, window)
+    found = without_merged_branches(everything, prs or [])
     for title, landed in ((f"Commits on {base}", True), (f"Commits not on {base}", False)):
         section(title, [f"- {c['sha']} {c['subject']} ({c['author']}{'' if landed else ', ' + c['branch']})"
                         + (" [written earlier, rebased or amended today]" if c["written_earlier"] else "")
                         for c in found if c["landed"] == landed])
+    if len(found) < len(everything):
+        print(f"Left out: {len(everything) - len(found)} branch commits that landed through the merged PRs below.")
 
-    prs = from_github(repo, "pr", "mergedAt headRefName additions deletions commits(last: 100) { nodes { commit { committedDate } } }", window)
     section("Pull requests", prs and [f"- #{p['number']} {', '.join(p['events'])} ({state_now(p, window)}): {p['title']} "
                                       f"({p['headRefName']}, +{p['additions']} -{p['deletions']})" for p in prs])
     issues = from_github(repo, "issue", "stateReason", window)
     section("Issues", issues and [f"- #{i['number']} {', '.join(i['events'])} ({state_now(i, window)}): {i['title']}" for i in issues])
 
-    active = sessions(checkouts, window)
-    section("Sessions", [f"### {s['start']:%H:%M}-{s['end']:%H:%M} {s['title']} ({s['branch']})\n"
-                         + "".join(f"- asked: {clip(p, 250)}\n" for p in s["prompts"])
-                         + f"- last answer: {clip(s['last_answer'], 900) or '(none)'}\n- id: {s['id'][:8]}" for s in active])
+    show_sessions(active)
 
     open_work = open_prs(repo)
     for path in checkouts:
