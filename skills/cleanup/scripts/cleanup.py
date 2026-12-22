@@ -17,13 +17,14 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from pathlib import Path
 
-PR_FIELDS = "number,state,headRefName,headRefOid,baseRefName,title,isCrossRepository"
+PR_FIELDS = "number,state,headRefName,headRefOid,baseRefName,title,isCrossRepository,headRepositoryOwner"
 # Ignored files that tools write again by themselves. Anything else ignored may be someone's result.
 REGENERABLE = {"__pycache__", "node_modules", ".venv", "venv", ".DS_Store", ".pytest_cache", ".mypy_cache",
                ".ruff_cache", ".next", ".turbo", ".gradle", "DerivedData"}
@@ -90,6 +91,26 @@ def same_file(a: Path, b: Path) -> bool:
     return a.is_file() and b.is_file() and filecmp.cmp(a, b, shallow=False)
 
 
+def loose_files(root: Path, path: Path) -> tuple[list[str], list[str], list[Path]]:
+    """Uncommitted files, and ignored ones, described and one by one: `git worktree remove` deletes those without a word."""
+    changed, ignored, every = [], [], []
+    entries = iter(git(path, *STATUS).split("\0"))
+    for entry in entries:
+        if not entry:
+            continue
+        state, name = entry[:2], entry[3:]
+        if "R" in state or "C" in state:
+            next(entries)  # the old name
+        if state != "!!":
+            changed.append(f"{state} {name}")
+        elif not REGENERABLE & set(Path(name).parts):
+            own = [f for f in files_in(path / name) if not same_file(f, root / f.relative_to(path))]
+            if own:
+                ignored.append(describe(name, own))
+                every += own
+    return changed, ignored, every
+
+
 @dataclass
 class Item:
     """`stale`: proven to hold no work. `look`: may hold work. `keep`: in use."""
@@ -135,6 +156,8 @@ class Project:
             fetched = run(self.root, "git", "fetch", "--quiet", "--prune", "origin")
             if fetched.returncode:
                 self.warnings.append(f"git fetch failed, so origin may have moved on: {fetched.stderr.strip()}")
+        url = re.search(r"([^/:]+)/[^/]+/?$", run(self.root, "git", "config", "remote.origin.url").stdout.strip())
+        self.owner = url.group(1).lower() if url else None
         self.base_name = self.find_base()
         remote_base = f"refs/remotes/origin/{self.base_name}"
         self.base = remote_base if ok(self.root, "rev-parse", "-q", "--verify", remote_base) else f"refs/heads/{self.base_name}"
@@ -188,9 +211,16 @@ class Project:
         merged = run(self.root, "git", "merge-tree", "--write-tree", self.base, tip)
         return merged.returncode == 0 and merged.stdout.strip() == git(self.root, "rev-parse", f"{self.base}^{{tree}}")
 
+    def prs_from(self, name: str) -> list[dict]:
+        """In a clone of a fork, gh lists the upstream's PRs. Those from this fork are the ones its owner opened."""
+        return [p for p in self.prs if p["headRefName"] == name and (
+            not p["isCrossRepository"] or (p.get("headRepositoryOwner") or {}).get("login", "").lower() == self.owner)]
+
     def judge(self, tip: str, name: str | None) -> tuple[str, str, list[str]]:
         """Whether the commits up to `tip` are still needed, for a branch called `name` or a detached HEAD."""
-        own = [p for p in self.prs if name and p["headRefName"] == name and not p["isCrossRepository"]]
+        if not tip.strip("0"):
+            return "look", "it has no commits yet", []
+        own = self.prs_from(name) if name else []
         for pr in own:
             if pr["state"] == "OPEN":
                 return "keep", f"#{pr['number']} is open", []
@@ -240,6 +270,8 @@ class Project:
             return Item("worktree", name, tip, "stale", "its folder is gone")
         if cwd.resolve().is_relative_to(path.resolve()):
             return Item("worktree", name, tip, "keep", "you are in it")
+        if branch == self.base_name:
+            return Item("worktree", name, tip, "keep", "it has the base branch")
         programs = {p for folder, names in users.items() if folder.is_relative_to(path.resolve()) for p in names}
         if programs:
             return Item("worktree", name, tip, "keep", f"in use by {', '.join(sorted(programs))}")
@@ -252,7 +284,7 @@ class Project:
             files = files_in(path)
             return Item("worktree", name, tip, "look", f"{why}; it lost its .git file, so git can't tell which files are its own",
                         details + ([describe(name, files)] if files else []))
-        changed, ignored, own = self.loose_files(path)
+        changed, ignored, own = loose_files(self.root, path)
         if changed:
             why += f"; {count(len(changed), 'uncommitted file')}"
         if ignored:
@@ -260,39 +292,24 @@ class Project:
         return Item("worktree", name, tip, "look" if changed or ignored else verdict, why, details + changed + ignored,
                     ignored=fingerprint(own) if verdict == "stale" and own and not changed else "")
 
-    def loose_files(self, path: Path) -> tuple[list[str], list[str], list[Path]]:
-        """Uncommitted files, and ignored ones, described and one by one: `git worktree remove` deletes those without a word."""
-        changed, ignored, every = [], [], []
-        entries = iter(git(path, *STATUS).split("\0"))
-        for entry in entries:
-            if not entry:
-                continue
-            state, name = entry[:2], entry[3:]
-            if "R" in state or "C" in state:
-                next(entries)  # the old name
-            if state != "!!":
-                changed.append(f"{state} {name}")
-            elif not REGENERABLE & set(Path(name).parts):
-                own = [f for f in files_in(path / name) if not same_file(f, self.root / f.relative_to(path))]
-                if own:
-                    ignored.append(describe(name, own))
-                    every += own
-        return changed, ignored, every
-
     def folder_users(self) -> dict[Path, set[str]]:
         """Folder -> programs running in it."""
         try:
-            listed = run(self.root, "lsof", "-a", "-d", "cwd", "-u", str(os.getuid()), "-Fcn").stdout
+            listed = run(self.root, "lsof", "-a", "-d", "cwd", "-u", str(os.getuid()), "-Fcn")
         except FileNotFoundError:
             self.warnings.append("lsof is not installed, so worktrees in use by a running program can't be told apart")
             return {}
         users: dict[Path, set[str]] = {}
         program = ""
-        for line in listed.split("\n"):
+        for line in listed.stdout.split("\n"):
             if line.startswith("c"):
                 program = line[1:]
             elif line.startswith("n"):
-                users.setdefault(Path(line[1:]), set()).add(program)
+                # without a UTF-8 locale, lsof writes the bytes of an ü as \xc3\xbc
+                folder = re.sub(r"(?:\\x[0-9a-f]{2})+", lambda m: bytes.fromhex(m.group().replace("\\x", "")).decode(errors="replace"), line[1:])
+                users.setdefault(Path(folder), set()).add(program)
+        if not users:  # it lists at least this script
+            self.warnings.append(f"lsof failed, so worktrees in use by a running program can't be told apart: {listed.stderr.strip()}")
         return users
 
     def leftover_folders(self, worktrees: list[Item]) -> list[Item]:
@@ -341,6 +358,12 @@ class Project:
             verdict, why, details = self.judge(tip, name)
             if verdict == "stale" and name in staying:
                 verdict, why = "keep", f"{why}, but its local branch stays"
+            elif verdict == "stale":  # deploy and release branches hold no commits of their own either
+                into = [p["number"] for p in self.prs if p["baseRefName"] == name]
+                if into:
+                    verdict, why = "look", f"{why}, but #{into[0]} went into it, so it may be long-lived"
+                elif not any(p["state"] == "MERGED" for p in self.prs_from(name)):
+                    verdict, why = "look", f"{why}, but no PR came from it, so it may be long-lived"
             items.append(Item("remote", name, tip, verdict, why, details))
         return items
 
@@ -384,7 +407,7 @@ def delete(root: Path, item: Item) -> Result:
     if item.kind == "worktree":
         # git refuses if there are new untracked files, unless the user's git is set to hide them
         command = ["git", "-c", "status.showUntrackedFiles=normal", "worktree", "remove", str(root / item.name)]
-        restore = f"git worktree add {item.name} {item.branch or item.tip}"
+        restore = shlex.join(["git", "worktree", "add", item.name, item.branch or item.tip])
     elif item.kind == "branch":
         # `git branch -D` would delete whatever the branch points at by now. This deletes only the commit that was
         # judged, but doesn't care who uses the branch. A fetch into it does, also during a rebase or bisect.
@@ -393,13 +416,17 @@ def delete(root: Path, item: Item) -> Result:
         if in_use.returncode:
             return Result(item.name, False, in_use.stderr.strip())
         command = ["git", "update-ref", "-d", ref, item.tip]
-        restore = f"git branch {item.name} {item.tip}"
+        restore = shlex.join(["git", "branch", item.name, item.tip])
     else:  # the lease makes origin refuse if someone pushed since the fetch
         command = ["git", "push", "--quiet", f"--force-with-lease={item.name}:{item.tip}", "origin", f":refs/heads/{item.name}"]
-        restore = f"git push origin {item.tip}:refs/heads/{item.name}"
+        restore = shlex.join(["git", "push", "origin", f"{item.tip}:refs/heads/{item.name}"])
     log = root / git(root, "rev-parse", "--git-common-dir") / "cleanup-log.txt"
     with open(log, "a", encoding="utf-8") as lines:  # before deleting, so a crash can't lose the commit
         lines.write(f"{date.today()} {item.kind} {item.name} ({item.why}). Restore: {restore}\n")
+    if item.kind == "worktree" and (root / item.name).exists():  # as late as possible: git itself won't mind these
+        changed, _, own = loose_files(root, root / item.name)
+        if changed or git(root / item.name, "rev-parse", "HEAD") != item.tip or (fingerprint(own) if own else "") != item.ignored:
+            return Result(item.name, False, "it changed since it was checked")
     done = run(root, *command)
     if item.kind == "branch" and done.returncode == 0:
         run(root, "git", "config", "--remove-section", f"branch.{item.name}")  # its upstream, if it had one
@@ -408,7 +435,19 @@ def delete(root: Path, item: Item) -> Result:
 
 def scratch(cwd: Path, folders: list[str]) -> list[Entry]:
     """What lies in the main checkout outside git, largest first. Scratch folders are listed one level deep."""
-    root = Path(git(cwd, "worktree", "list", "--porcelain").split("\n", 1)[0].removeprefix("worktree "))
+    root, *worktrees = [Path(line.removeprefix("worktree ")) for line in git(cwd, "worktree", "list", "--porcelain").split("\n")
+                        if line.startswith("worktree ")]
+
+    def beside_worktrees(path: Path) -> list[Path]:
+        """`path`, or what is in it apart from worktrees: the survey judges those."""
+        if path in worktrees:
+            return []
+        if any(w.is_relative_to(path) for w in worktrees) and path.is_dir():
+            return [p for child in sorted(path.iterdir()) for p in beside_worktrees(child)]
+        return [path]
+
+    if git(root, "rev-parse", "--is-inside-work-tree") == "false":  # a bare repository has no main checkout
+        return []
     paths = []
     for line in git(root, *STATUS).split("\0"):
         name = line[3:].rstrip("/")
@@ -421,7 +460,7 @@ def scratch(cwd: Path, folders: list[str]) -> list[Entry]:
         elif not name.startswith(".claude/worktrees"):
             paths.append(root / name)
     entries = []
-    for path in paths:
+    for path in [p for found in paths for p in beside_worktrees(found)]:
         files = files_in(path)
         if files:
             name = str(path.relative_to(root))
@@ -451,7 +490,8 @@ def show(found: Survey, entries: list[Entry]) -> None:
                 print(f"      ... and {len(item.details) - 15} more")
             if item.ignored:
                 print(f"      once you have read these files, remove it as {item.name}:{item.ignored}")
-    stashes = git(found.root, "stash", "list")
+    # what `git stash list` runs, which itself refuses to work in a bare repository
+    stashes = run(found.root, "git", "log", "-g", "--first-parent", "--format=%gd: %gs", "refs/stash", "--").stdout.strip()
     if stashes:
         print(f"\nSTASHES\n{stashes}")
     print("\nOUTSIDE GIT, in the main checkout, largest first")

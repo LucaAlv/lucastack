@@ -150,6 +150,16 @@ class Branches(Project):
             self.assertEqual(item.verdict, "keep")
             self.assertIn("#2", item.why)
 
+    def test_an_open_pr_from_this_fork_to_its_upstream_keeps_its_branch(self):
+        url = "https://github.com/me/app.git"
+        self.git("config", "remote.origin.url", url)
+        self.git("config", f"url.{self.tmp}/origin.git.insteadOf", url)
+        for number, name, owner in ((9, "mine", "Me"), (10, "theirs", "someone")):
+            self.pr(number, name, self.branch(name, f"{name}.txt"), state="OPEN")
+            self.prs[-1].update(isCrossRepository=True, headRepositoryOwner={"login": owner})
+        self.assertEqual(self.item("branch", "mine").verdict, "keep")
+        self.assertEqual(self.item("branch", "theirs").verdict, "look")
+
     def test_a_closed_pr_needs_a_look(self):
         self.pr(9, "feature", self.branch("feature", "a.txt"), state="CLOSED")
         item = self.item("branch", "feature")
@@ -171,6 +181,21 @@ class Branches(Project):
         self.squash("feature")
         self.pr(7, "feature", tip)
         self.assertEqual(self.item("remote", "feature").verdict, "stale")
+
+    def test_a_branch_on_origin_that_may_be_long_lived_needs_a_look(self):
+        self.git("push", "-q", "origin", "main:production")
+        tip = self.branch("develop", "a.txt")
+        self.git("push", "-q", "origin", "develop")
+        self.squash("develop")
+        self.git("branch", "-D", "develop")
+        self.pr(1, "topic", self.git("rev-parse", "main"), base="develop")
+        self.pr(2, "develop", tip)
+        item = self.item("remote", "production")
+        self.assertEqual(item.verdict, "look")
+        self.assertIn("no PR came from it", item.why)
+        item = self.item("remote", "develop")
+        self.assertEqual(item.verdict, "look")
+        self.assertIn("#1 went into it", item.why)
 
     def test_a_merged_remote_branch_held_by_its_local_branch_says_both(self):
         tip = self.branch("feature", "a.txt")
@@ -273,6 +298,25 @@ class Worktrees(WorktreeProject):
         self.assertEqual(item.verdict, "keep")
         self.assertIn("sleep", item.why)
 
+    def test_a_worktree_in_use_is_recognised_by_a_path_that_lsof_escapes(self):
+        self.branch("busy", "a.txt")
+        path = self.tmp / "prüfung"
+        self.git("worktree", "add", "-q", path, "busy")
+        process = subprocess.Popen(["sleep", "60"], cwd=path)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        self.addCleanup(os.environ.update, {k: v for k, v in os.environ.items() if k == "LC_ALL"})
+        self.addCleanup(os.environ.pop, "LC_ALL", None)
+        os.environ["LC_ALL"] = "C"
+        self.assertIn("sleep", self.item("worktree", str(path)).why)
+
+    def test_an_lsof_that_fails_is_a_warning(self):
+        self.assertFalse(any("lsof" in w for w in self.survey().warnings))
+        lsof = self.tmp / "bin" / "lsof"
+        lsof.write_text('#!/bin/sh\necho "not permitted" >&2\nexit 1\n')
+        lsof.chmod(0o755)
+        self.assertTrue(any("lsof" in w and "not permitted" in w for w in self.survey().warnings))
+
     def test_a_locked_worktree_stays(self):
         path = self.worktree("held", "a.txt")
         self.git("worktree", "lock", path)
@@ -297,6 +341,17 @@ class Worktrees(WorktreeProject):
             self.assertIn("files, newest", "\n".join(item.details))
             shutil.rmtree(path)
             self.assertEqual(self.item("worktree", name).verdict, "stale")
+
+    def test_a_worktree_without_commits_needs_a_look_and_the_survey_goes_on(self):
+        self.git("worktree", "add", "-q", "--orphan", "-b", "new", self.tmp / "new")
+        item = self.item("worktree", str(self.tmp / "new"))
+        self.assertEqual(item.verdict, "look")
+        self.assertIn("no commits yet", item.why)
+
+    def test_the_worktree_with_the_base_branch_stays(self):
+        self.git("checkout", "-q", "-b", "current")
+        self.git("worktree", "add", "-q", self.tmp / "base", "main")
+        self.assertEqual(self.item("worktree", str(self.tmp / "base")).verdict, "keep")
 
     def test_a_leftover_folder_git_no_longer_knows_needs_a_look(self):
         self.worktree("done", "a.txt")
@@ -323,6 +378,22 @@ class Remove(WorktreeProject):
         self.assertNotIn("done", self.heads())
         log = (self.repo / ".git" / "cleanup-log.txt").read_text()
         self.assertIn(f"git branch done {tip}", log)
+
+    def test_the_logged_commands_restore_names_a_shell_would_misread(self):
+        name = "it's;touch$IFS`hacked`"
+        tip = self.branch(name, "a.txt")
+        self.git("push", "-q", "origin", name)
+        path = self.tmp / "my work"
+        self.git("worktree", "add", "-q", path, name)
+        self.squash(name)
+        self.pr(1, name, tip)
+        results = self.remove(worktrees=[str(path)], branches=[name], remotes=[name])
+        self.assertTrue(all(r.done for r in results), results)
+        log = (self.repo / ".git" / "cleanup-log.txt").read_text().splitlines()
+        for line in (log[1], log[2], log[0]):  # the worktree needs its branch
+            subprocess.run(["sh", "-c", line.split("Restore: ")[1]], cwd=self.repo, check=True, capture_output=True)
+        self.assertEqual(self.git("rev-parse", "HEAD", cwd=path), tip)
+        self.assertIn(tip, self.git("ls-remote", "--heads", "origin", name))
 
     def test_refuses_whatever_is_not_stale_now(self):
         self.branch("wip", "a.txt")
@@ -369,6 +440,19 @@ class Remove(WorktreeProject):
         self.git("push", "-q", "-u", "origin", "old")
         self.assertTrue(self.remove(branches=["old"])[0].done)
         self.assertNotIn("branch.old.", self.git("config", "--local", "--list", "--name-only"))
+
+    def test_an_ignored_file_written_during_the_delete_saves_its_worktree(self):
+        path = self.worktree("done", "a.txt")
+        self.during_the_delete(f'echo KEY=1 > "{path}/.env"')
+        self.assertFalse(self.remove(worktrees=[".claude/worktrees/done"])[0].done)
+        self.assertTrue((path / ".env").exists())
+
+    def test_a_commit_on_a_detached_head_during_the_delete_saves_its_worktree(self):
+        path = self.worktree("done", "a.txt")
+        self.git("checkout", "-q", "--detach", cwd=path)
+        self.during_the_delete(f'"{shutil.which("git")}" -C "{path}" commit -q --allow-empty -m late')
+        self.assertFalse(self.remove(worktrees=[".claude/worktrees/done"])[0].done)
+        self.assertEqual(self.git("log", "-1", "--format=%s", cwd=path), "late")
 
     def test_ignored_files_go_only_as_they_were_read(self):
         name = ".claude/worktrees/done"
@@ -448,6 +532,13 @@ class Scratch(WorktreeProject):
         entries = cleanup.scratch(self.repo, [])
         self.assertEqual([e.name for e in entries], [".context/site.old", ".context/site", ".context/run.log"])
 
+    def test_leaves_out_worktrees_wherever_they_are_but_lists_what_lies_beside_them(self):
+        for path in (".worktrees/one", ".worktrees/deep/two", ".context/three", "four"):
+            self.git("worktree", "add", "-q", "--detach", self.repo / path)
+        (self.repo / ".worktrees" / "notes.md").write_text("x" * 7000)
+        names = [e.name for e in cleanup.scratch(self.repo, [])]
+        self.assertEqual(names, [".context/site.old", ".worktrees/notes.md", ".context/site", ".context/run.log"])
+
     def test_lists_untracked_files_even_if_git_is_set_to_hide_them(self):
         self.git("config", "status.showUntrackedFiles", "no")
         (self.repo / "notes.md").write_text("idea\n")
@@ -469,10 +560,10 @@ class Scratch(WorktreeProject):
 
 
 class CommandLine(WorktreeProject):
-    def cleanup(self, *args: str) -> subprocess.CompletedProcess:
+    def cleanup(self, *args: str, cwd=None) -> subprocess.CompletedProcess:
         (self.tmp / "prs.json").write_text(json.dumps(self.prs))
         script = Path(__file__).parent / "cleanup.py"
-        return subprocess.run([sys.executable, script, *args], cwd=self.repo, capture_output=True, text=True)
+        return subprocess.run([script, *args], cwd=cwd or self.repo, capture_output=True, text=True)
 
     def test_the_survey_prints_the_name_that_removes_a_worktree_with_ignored_files(self):
         path = self.worktree("done", "a.txt")
@@ -482,6 +573,19 @@ class CommandLine(WorktreeProject):
         removed = self.cleanup("remove", "--worktree", name.group())
         self.assertEqual(removed.returncode, 0, removed.stdout)
         self.assertFalse(path.exists())
+
+    def test_a_bare_repo_with_worktrees_can_be_surveyed(self):
+        bare = self.tmp / "app.git"
+        self.git("clone", "-q", "--bare", self.tmp / "origin.git", bare)
+        self.git("worktree", "add", "-q", self.tmp / "main", "main", cwd=bare)
+        self.git("worktree", "add", "-q", "-b", "idea", self.tmp / "idea", cwd=bare)
+        (self.tmp / "idea" / "README.md").write_text("stashed\n")
+        self.git("stash", cwd=self.tmp / "idea")
+        for cwd in (bare, self.tmp / "idea"):
+            shown = self.cleanup("survey", cwd=cwd)
+            self.assertEqual(shown.returncode, 0, shown.stderr)
+            self.assertRegex(shown.stdout, r"stash@\{0\}: WIP on idea")
+            self.assertRegex(shown.stdout.split("KEEP")[1], f"worktree {self.tmp}/main ")
 
     def test_survey_changes_nothing_and_remove_reports_refusals(self):
         self.worktree("done", "a.txt")
