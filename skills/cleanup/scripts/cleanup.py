@@ -30,11 +30,13 @@ REGENERABLE = {"__pycache__", "node_modules", ".venv", "venv", ".DS_Store", ".py
                ".ruff_cache", ".next", ".turbo", ".gradle", "DerivedData"}
 # The user's git may be set to hide untracked files, so ask for them.
 STATUS = ("status", "--porcelain", "--ignored", "--untracked-files=normal", "-z")
+# What git keeps for a worktree during a rebase or merge. An autostash in there is the only trace of uncommitted edits.
+UNFINISHED = ("rebase-merge", "rebase-apply", "MERGE_HEAD")
 SCRATCH = [".context", ".scratch", "scratch", "tmp"]  # listed entry by entry
 
 
-def run(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(args, cwd=cwd, capture_output=True, text=True, errors="replace")
+def run(cwd: Path, *args: str, stdin: str | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(args, cwd=cwd, input=stdin, capture_output=True, text=True, errors="replace")
 
 
 def git(cwd: Path, *args: str) -> str:
@@ -72,6 +74,16 @@ def files_in(path: Path) -> list[Path]:
     return found
 
 
+def beside_worktrees(path: Path, worktrees: list[Path]) -> list[Path]:
+    """`path`, or what is in it apart from worktrees: the survey judges those."""
+    real = path.resolve()
+    if real in worktrees:
+        return []
+    if any(w.is_relative_to(real) for w in worktrees) and path.is_dir():
+        return [p for child in sorted(path.iterdir()) for p in beside_worktrees(child, worktrees)]
+    return [path]
+
+
 def describe(label: str, files: list[Path]) -> str:
     stats = [f.lstat() for f in files]
     newest = datetime.fromtimestamp(max(s.st_mtime for s in stats)).date()
@@ -91,9 +103,22 @@ def same_file(a: Path, b: Path) -> bool:
     return a.is_file() and b.is_file() and filecmp.cmp(a, b, shallow=False)
 
 
+def hidden_edits(path: Path) -> list[str]:
+    """Edited files that `git status` leaves out, as they are marked skip-worktree or assume-unchanged."""
+    marked = {}
+    for line in git(path, "ls-files", "-s", "-v", "-z").split("\0"):
+        info, _, name = line.partition("\t")
+        if name and (info[0] == "S" or info[0].islower()) and os.path.lexists(path / name):
+            marked[name] = info.split()[2]
+    plain = [n for n in marked if (path / n).is_file() and not (path / n).is_symlink()]
+    hashes = run(path, "git", "hash-object", "--stdin-paths", stdin="".join(f"{n}\n" for n in plain)).stdout.split()
+    unchanged = {n for n, found in zip(plain, hashes) if found == marked[n]}
+    return [n for n in marked if n not in unchanged]
+
+
 def loose_files(root: Path, path: Path) -> tuple[list[str], list[str], list[Path]]:
     """Uncommitted files, and ignored ones, described and one by one: `git worktree remove` deletes those without a word."""
-    changed, ignored, every = [], [], []
+    changed, ignored, every = [f"hidden from git status: {name}" for name in hidden_edits(path)], [], []
     entries = iter(git(path, *STATUS).split("\0"))
     for entry in entries:
         if not entry:
@@ -145,11 +170,13 @@ class Survey:
     base: str
     items: list[Item]
     warnings: list[str]
+    users_unknown: str  # why nobody can tell which worktrees a program is running in, if so
 
 
 class Project:
     def __init__(self, cwd: Path):
         self.warnings: list[str] = []
+        self.users_unknown = ""
         self.root = Path(git(cwd, "worktree", "list", "--porcelain").split("\n", 1)[0].removeprefix("worktree "))
         self.has_origin = "origin" in git(self.root, "remote").split()
         if self.has_origin:
@@ -284,6 +311,8 @@ class Project:
             files = files_in(path)
             return Item("worktree", name, tip, "look", f"{why}; it lost its .git file, so git can't tell which files are its own",
                         details + ([describe(name, files)] if files else []))
+        if any((path / git(path, "rev-parse", "--git-path", f)).exists() for f in UNFINISHED):
+            return Item("worktree", name, tip, "keep", f"{why}; it has an unfinished rebase or merge", details)
         changed, ignored, own = loose_files(self.root, path)
         if changed:
             why += f"; {count(len(changed), 'uncommitted file')}"
@@ -297,7 +326,8 @@ class Project:
         try:
             listed = run(self.root, "lsof", "-a", "-d", "cwd", "-u", str(os.getuid()), "-Fcn")
         except FileNotFoundError:
-            self.warnings.append("lsof is not installed, so worktrees in use by a running program can't be told apart")
+            self.users_unknown = "lsof is not installed, so worktrees in use by a running program can't be told apart"
+            self.warnings.append(self.users_unknown)
             return {}
         users: dict[Path, set[str]] = {}
         program = ""
@@ -309,16 +339,17 @@ class Project:
                 folder = re.sub(r"(?:\\x[0-9a-f]{2})+", lambda m: bytes.fromhex(m.group().replace("\\x", "")).decode(errors="replace"), line[1:])
                 users.setdefault(Path(folder), set()).add(program)
         if not users:  # it lists at least this script
-            self.warnings.append(f"lsof failed, so worktrees in use by a running program can't be told apart: {listed.stderr.strip()}")
+            self.users_unknown = f"lsof failed, so worktrees in use by a running program can't be told apart: {listed.stderr.strip()}"
+            self.warnings.append(self.users_unknown)
         return users
 
     def leftover_folders(self, worktrees: list[Item]) -> list[Item]:
         """Folders beside the app's worktrees that git has no registration for."""
-        known = {i.name for i in worktrees}
+        known = [(self.root / i.name).resolve() for i in worktrees]
         home = self.root / ".claude" / "worktrees"
         items = []
-        for path in sorted(home.iterdir()) if home.is_dir() else []:
-            if path.is_dir() and self.label(path) not in known:
+        for folder in sorted(home.iterdir()) if home.is_dir() else []:
+            for path in beside_worktrees(folder, known) if folder.is_dir() else []:
                 files = files_in(path)
                 details = [describe(self.label(path), files)] if files else []
                 items.append(Item("folder", self.label(path), "", "look", "not a worktree git knows" + ("" if files else ", empty"), details))
@@ -331,14 +362,17 @@ class Project:
         current = run(self.root, "git", "symbolic-ref", "-q", "--short", "HEAD").stdout.strip()
         holders = {w.branch: w for w in worktrees if w.branch}
         items = []
-        for line in git(self.root, "for-each-ref", "refs/heads", "--format=%(objectname) %(refname:lstrip=2)").split("\n"):
-            tip, name = line.split(" ", 1)
+        for line in git(self.root, "for-each-ref", "refs/heads",
+                        "--format=%(objectname) %(refname:lstrip=2) %(symref:lstrip=2)").split("\n"):
+            tip, name, alias_of = line.split(" ")
             if name == self.base_name:
                 unpushed = self.commits(tip, self.base)
                 why = "the base branch" + (f", {count(len(unpushed), 'commit')} not pushed" if unpushed else "")
                 items.append(Item("branch", name, tip, "keep", why, unpushed))
             elif name == current:
                 items.append(Item("branch", name, tip, "keep", "checked out in the main checkout"))
+            elif alias_of:  # git would delete the branch it stands for
+                items.append(Item("branch", name, tip, "keep", f"an alias of {alias_of}"))
             else:
                 verdict, why, details = self.judge(tip, name)
                 holder = holders.get(name)
@@ -373,7 +407,7 @@ def survey(cwd: Path) -> Survey:
     worktrees = project.worktrees(cwd)
     branches = project.branches(worktrees)
     items = worktrees + project.leftover_folders(worktrees) + branches + project.remote_branches(branches)
-    return Survey(project.root, project.base_name, items, project.warnings)
+    return Survey(project.root, project.base_name, items, project.warnings, project.users_unknown)
 
 
 def remove(cwd: Path, worktrees: list[str] = (), branches: list[str] = (), remotes: list[str] = ()) -> list[Result]:
@@ -383,10 +417,15 @@ def remove(cwd: Path, worktrees: list[str] = (), branches: list[str] = (), remot
     unless it has moved on. `path:fingerprint` says the same of a worktree's ignored files. Worktrees go first, because git won't delete a branch that one of them has checked out.
     """
     results = []
+    warned = set()
     for kind, names in (("worktree", worktrees), ("branch", branches), ("remote", remotes)):
         if not names:
             continue
         now = survey(cwd)
+        for warning in now.warnings:
+            if warning not in warned:
+                print(f"WARNING: {warning}", file=sys.stderr)
+        warned.update(now.warnings)
         found = {i.name: i for i in now.items if i.kind == kind}
         for name in names:
             read = ""
@@ -397,7 +436,10 @@ def remove(cwd: Path, worktrees: list[str] = (), branches: list[str] = (), remot
                 results.append(Result(name, False, f"no such {kind}"))
             elif item.verdict == "stale" or (item.verdict == "look" and len(read) >= 7 and (
                     item.ignored if kind == "worktree" else item.tip).startswith(read)):
-                results.append(delete(now.root, item))
+                if kind == "worktree" and now.users_unknown and (now.root / name).exists():
+                    results.append(Result(name, False, now.users_unknown))
+                else:
+                    results.append(delete(now.root, item))
             else:
                 results.append(Result(name, False, f"{item.verdict}: {item.why}"))
     return results
@@ -437,15 +479,7 @@ def scratch(cwd: Path, folders: list[str]) -> list[Entry]:
     """What lies in the main checkout outside git, largest first. Scratch folders are listed one level deep."""
     root, *worktrees = [Path(line.removeprefix("worktree ")) for line in git(cwd, "worktree", "list", "--porcelain").split("\n")
                         if line.startswith("worktree ")]
-
-    def beside_worktrees(path: Path) -> list[Path]:
-        """`path`, or what is in it apart from worktrees: the survey judges those."""
-        if path in worktrees:
-            return []
-        if any(w.is_relative_to(path) for w in worktrees) and path.is_dir():
-            return [p for child in sorted(path.iterdir()) for p in beside_worktrees(child)]
-        return [path]
-
+    worktrees = [w.resolve() for w in worktrees]
     if git(root, "rev-parse", "--is-inside-work-tree") == "false":  # a bare repository has no main checkout
         return []
     paths = []
@@ -460,7 +494,7 @@ def scratch(cwd: Path, folders: list[str]) -> list[Entry]:
         elif not name.startswith(".claude/worktrees"):
             paths.append(root / name)
     entries = []
-    for path in [p for found in paths for p in beside_worktrees(found)]:
+    for path in [p for found in paths for p in beside_worktrees(found, worktrees)]:
         files = files_in(path)
         if files:
             name = str(path.relative_to(root))

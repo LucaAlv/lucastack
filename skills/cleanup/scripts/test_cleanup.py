@@ -254,6 +254,16 @@ class Worktrees(WorktreeProject):
         (path / "notes.md").write_text("idea\n")
         self.assertEqual(self.item("worktree", ".claude/worktrees/done").verdict, "look")
 
+    def test_edits_that_git_was_told_to_overlook_need_a_look(self):
+        for flag in ("skip-worktree", "assume-unchanged"):
+            path = self.worktree(flag, f"{flag}.txt")
+            self.git("update-index", f"--{flag}", "README.md", cwd=path)
+            self.assertEqual(self.item("worktree", f".claude/worktrees/{flag}").verdict, "stale")
+            (path / "README.md").write_text("my own settings\n")
+            item = self.item("worktree", f".claude/worktrees/{flag}")
+            self.assertEqual(item.verdict, "look")
+            self.assertIn("README.md", "\n".join(item.details))
+
     def test_ignored_files_that_exist_nowhere_else_need_a_look(self):
         path = self.worktree("done", "a.txt")
         (path / ".context").mkdir()
@@ -310,6 +320,21 @@ class Worktrees(WorktreeProject):
         os.environ["LC_ALL"] = "C"
         self.assertIn("sleep", self.item("worktree", str(path)).why)
 
+    def test_a_worktree_with_an_unfinished_rebase_or_merge_stays(self):
+        """Both can hold uncommitted edits in an autostash while the files look clean."""
+        rebasing, merging = self.worktree("rebasing"), self.worktree("merging")
+        self.commit("a.txt", "x\n", cwd=rebasing)
+        other = self.branch("other", "b.txt")
+        for path in (rebasing, merging):
+            (path / "README.md").write_text("not committed\n")
+        self.git("-c", "sequence.editor=sed -i.bak '1s/^/break\\n/'", "rebase", "-q", "-i", "--autostash", "main", cwd=rebasing)
+        self.git("merge", "-q", "--no-ff", "--no-commit", "-s", "ours", "--autostash", other, cwd=merging)
+        for path in (rebasing, merging):
+            self.assertEqual(self.git("status", "--porcelain", cwd=path), "")
+            item = self.item("worktree", f".claude/worktrees/{path.name}")
+            self.assertEqual(item.verdict, "keep", path.name)
+            self.assertIn("unfinished rebase or merge", item.why)
+
     def test_an_lsof_that_fails_is_a_warning(self):
         self.assertFalse(any("lsof" in w for w in self.survey().warnings))
         lsof = self.tmp / "bin" / "lsof"
@@ -359,6 +384,22 @@ class Worktrees(WorktreeProject):
         leftover.mkdir()
         (leftover / "result.json").write_text("{}")
         self.assertEqual(self.item("folder", ".claude/worktrees/leftover").verdict, "look")
+
+
+    def test_a_folder_that_holds_a_worktree_is_no_leftover_but_what_lies_beside_it_is(self):
+        home = self.repo / ".claude" / "worktrees"
+        self.git("worktree", "add", "-q", "-b", "feat/x", home / "feat" / "x")
+        (home / "feat" / "old").mkdir()
+        (home / "feat" / "notes.md").write_text("idea\n")
+        self.assertEqual([i.name for i in self.survey().items if i.kind == "folder"],
+                         [".claude/worktrees/feat/notes.md", ".claude/worktrees/feat/old"])
+
+    def test_a_worktree_reached_through_a_link_is_no_leftover(self):
+        (self.tmp / "elsewhere").mkdir()
+        (self.repo / ".claude").mkdir()
+        (self.repo / ".claude" / "worktrees").symlink_to(self.tmp / "elsewhere")
+        self.git("worktree", "add", "-q", "-b", "x", self.repo / ".claude" / "worktrees" / "x")
+        self.assertEqual([i.name for i in self.survey().items if i.kind == "folder"], [])
 
 
 class Remove(WorktreeProject):
@@ -425,6 +466,14 @@ class Remove(WorktreeProject):
         self.during_the_delete(f'"{shutil.which("git")}" -C "{self.repo}" update-ref refs/heads/old {work}')
         self.assertFalse(self.remove(branches=["old"])[0].done)
         self.assertEqual(self.git("rev-parse", "old"), work)
+
+    def test_an_alias_of_a_branch_stays_and_so_does_that_branch(self):
+        self.git("symbolic-ref", "refs/heads/master", "refs/heads/main")
+        unpushed = self.commit("unpushed.txt", "x\n")
+        result = self.remove(branches=["master"])[0]
+        self.assertEqual(self.git("for-each-ref", "refs/heads/main", "--format=%(objectname)"), unpushed)
+        self.assertFalse(result.done)
+        self.assertIn("alias of main", result.note)
 
     def test_a_branch_a_worktree_still_uses_stays(self):
         self.worktree("open")
@@ -573,6 +622,19 @@ class CommandLine(WorktreeProject):
         removed = self.cleanup("remove", "--worktree", name.group())
         self.assertEqual(removed.returncode, 0, removed.stdout)
         self.assertFalse(path.exists())
+
+    def test_remove_spares_worktrees_and_says_why_if_it_cannot_tell_who_uses_them(self):
+        path, gone = self.worktree("done", "a.txt"), self.worktree("gone", "b.txt")
+        shutil.rmtree(gone)
+        lsof = self.tmp / "bin" / "lsof"
+        lsof.write_text('#!/bin/sh\necho "not permitted" >&2\nexit 1\n')
+        lsof.chmod(0o755)
+        removed = self.cleanup("remove", "--worktree", ".claude/worktrees/done", ".claude/worktrees/gone", "--branch", "gone")
+        self.assertTrue(path.exists())
+        self.assertEqual(removed.returncode, 1)
+        self.assertRegex(removed.stdout, r"REFUSED \.claude/worktrees/done: .*lsof failed")
+        self.assertIn("removed .claude/worktrees/gone", removed.stdout)
+        self.assertEqual(removed.stderr.count("WARNING: lsof failed"), 1)
 
     def test_a_bare_repo_with_worktrees_can_be_surveyed(self):
         bare = self.tmp / "app.git"
