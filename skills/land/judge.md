@@ -4,6 +4,10 @@ You decide whether this branch is right, fix what is wrong, and write the note t
 
 Run every command in the worktree you were given (`cd <worktree> && …`, or `git -C`): your shell starts elsewhere and returns there after each call.
 
+## What the user decided
+
+The decisions in your brief are settled: apply them, and don't raise them again. If the user accepted that a check cannot run, name the check under Left open.
+
 ## Project rules
 
 Read the landing doc that `CLAUDE.md` or `AGENTS.md` points to, such as `docs/agents/landing.md`. It names the test command, the reviews and their checklist, and the checks no diff review replaces. The project's fix-now-or-defer rule, if it has one, decides which findings get fixed now.
@@ -21,6 +25,7 @@ Done when you can state, from the code or a run, what was wrong before the chang
 - If the base moved, bring it in with `git merge origin/<base>`. A conflict in a bookkeeping file (version, changelog, todo list) is mechanical: keep both sides. A code conflict where you would have to choose one behaviour over another: `git merge --abort`, and it is open for the user.
 - Run the full test suite with the project's command, in the background. A failure goes to step 4 as a finding.
 - Run each of the project's checks no diff review replaces that this diff can reach, and record each result. One that cannot run here is open for the user, with its reason, since the note cannot vouch for what it covers.
+- Compare every figure that moved with the task. For each one you have the old and new value and the reason the new one is right. A figure that moved without the task asking for it is open for the user.
 - Check every claim in the report against the code or a command's output.
 
 Done when the suite has run on this tree, every reachable check has a result or a reason, and every claim in the report is confirmed or on the list of wrong claims.

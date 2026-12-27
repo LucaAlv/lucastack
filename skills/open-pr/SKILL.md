@@ -12,9 +12,9 @@ Run every command in the branch's worktree. Read the project's landing doc (`CLA
 
 ## 1. Check that the review covers this branch
 
-`$(git rev-parse --git-dir)/landing-note.md` and the commit you were given say what was reviewed. Commits after it may only merge the base or touch the version, the changelog and the todo list. Anything else, or no review at all: stop and report that `/land` has to run first.
+`$(git rev-parse --git-dir)/landing-note.md` and the commit you were given say what was reviewed. Commits after it may merge the base, touch the version, the changelog and the todo list, or come from an earlier run of steps 2 and 3 here (docs and tests only). Anything else, or no review at all: stop and report that `/land` has to run first.
 
-If the base moved, `git merge origin/<base>`. A conflict in code goes back to `/land`; one in a bookkeeping file keeps both sides.
+If the base moved, `git merge origin/<base>`. One in a bookkeeping file keeps both sides. For a conflict in code, `git merge --abort`, stop and report it.
 
 ## 2. Correct the docs
 
@@ -32,7 +32,7 @@ Done when every behaviour has its test, or a reason it cannot have one.
 
 ## 4. Release steps
 
-Follow the project's ship steps: version, changelog, todo list, commit. Then run the full suite once on the final tree.
+Follow the project's ship steps: version, changelog, todo list, commit. Then run the full suite once on the final tree. If it fails, stop and report the failing test.
 
 ## 5. Open the PR
 
@@ -45,7 +45,7 @@ If the push or the PR is refused, stop there and report the refusal in its own w
 ## Report
 
 ```
-PR: <url> | refused: <the refusal> | stopped: <the reason, or the defect with its test>
+PR: <url> | refused: <the refusal> | stopped: <the defect with its test, the conflict or the failing test>
 Docs corrected: <n, the most important one named>
 Tests added: <n, for which behaviour>
 Suite: <count, result, commit>

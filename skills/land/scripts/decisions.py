@@ -73,7 +73,11 @@ def main() -> None:
     tree = Path(git(args.worktree, "rev-parse", "--show-toplevel")).resolve()
     trees = [Path(line[9:]).resolve() for line in git(tree, "worktree", "list", "--porcelain").splitlines()
              if line.startswith("worktree ")]
-    left_base = git(tree, "show", "-s", "--format=%ct", git(tree, "merge-base", "HEAD", args.base) or "HEAD")
+    # Where the branch started: the parent of its first own commit. Once the base has been merged
+    # in, the merge base is the base's tip, which is later than the branch's early decisions.
+    own = git(tree, "rev-list", "--first-parent", "--reverse", f"{args.base}..HEAD").splitlines()
+    start = f"{own[0]}^" if own else git(tree, "merge-base", "HEAD", args.base) or "HEAD"
+    left_base = git(tree, "show", "-s", "--format=%ct", start)
     since = datetime.datetime.fromtimestamp(int(left_base or 0)).strftime("%Y-%m-%dT%H:%M:%S")
 
     found = decisions(args.log, tree, trees, since)

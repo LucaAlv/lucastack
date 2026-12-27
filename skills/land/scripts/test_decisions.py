@@ -58,6 +58,13 @@ class Decisions(unittest.TestCase):
         self.assertEqual(out.strip(), "No decisions were made for the user on this branch.")
         self.assertNotIn("Badge", self.run_on(self.repo, entry(self.tree)), "a worktree inside the main checkout is its own place")
 
+    def test_keeps_the_decisions_after_the_base_was_merged_in(self):
+        git(self.tree, "commit", "-qm", "work", "--allow-empty")
+        subprocess.run(["git", "-c", "user.email=t@example.invalid", "-c", "user.name=t", "commit", "-qm", "later on main",
+                        "--allow-empty"], cwd=self.repo, check=True, env={"GIT_COMMITTER_DATE": "2040-01-01T00:00:00", "PATH": "/usr/bin:/bin"})
+        git(self.tree, "merge", "-q", "main", "-m", "merge main")
+        self.assertIn("1 decision", self.run_on(self.tree, entry(self.tree)))
+
 
 if __name__ == "__main__":
     unittest.main()

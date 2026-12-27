@@ -30,6 +30,8 @@ The user decided: <each decision the user made in this conversation about this w
 
 Those lines are all it gets. How the plan came about and what you think of the code would anchor it.
 
+If the judge ends without its report, look at `git status` and `git log` in the worktree and start a new judge; its commits so far count as part of the branch.
+
 Done when the judge has reported and `landing-note.md` exists in the git dir.
 
 ## 2. Choose the end
@@ -51,10 +53,16 @@ When it reports the PR:
 1. Call `mcp__ccd_pr__get_status`. If it does not show the PR, call `mcp__ccd_pr__bind_pr` with its URL.
 2. Turn on `mcp__ccd_pr__set_monitor` with `auto_fix: true`, so the app wakes this session on CI failures and review comments. If either call is refused, say in your final message that nobody watches CI.
 
-- **It reports a defect it found:** start a new judge on the branch, with that defect as an extra line.
-- **The push or the PR was refused** (by the app, auto mode or a hook): end with the landing note and `Ship it?` as your last line. The user's answer opens a turn in which they have asked for the push.
+- **It reports `stopped`** (a defect, a code conflict, a failing suite): start a new judge, with the reason as an extra line `The shipper stopped: …`. A second stop for the same reason is open for the user.
+- **It reports `refused`** (by the app, auto mode or a hook): end with the landing note and `Ship it?` as your last line. A yes opens a turn in which the user has asked for the push. Everything before the push is done by then, so do only step 5 of `/open-pr` yourself, from the push on.
 
-A later wake-up for a CI failure or a review comment goes to a subagent too: `Read <the folder of this skill>/judge.md. Apply its step 4 to this: <the failure or comment>. Then step 5, push, and put the new note into the PR body with gh pr edit --body-file.` It changes nothing for a failure this branch did not cause, and names it under Left open.
+A later wake-up for a CI failure or a review comment goes to a subagent too, with this prompt:
+
+```
+Read <the folder of this skill>/judge.md. Worktree: <path>. Branch: <name>. Base: <base>. PR: <number>.
+Apply its step 4 to this: <the failure or comment>. A failure this branch did not cause changes nothing; name it under Left open.
+Then do its step 5 and push. In the PR body, replace only the text under `## Landing note` with the new note.
+```
 
 Done when the PR is open with the note in its body and the monitor is on, or the refusal is reported.
 
