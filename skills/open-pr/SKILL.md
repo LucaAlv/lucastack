@@ -36,9 +36,9 @@ Follow the project's ship steps: version, changelog, todo list, commit. Then run
 
 ## 5. Open the PR
 
-1. Add to the note's Evidence what steps 2 and 3 changed. If one of them changes what the user should know, change the top part too, within its limit, and save the note.
+1. Set the note's `Next` line to `/merge-prs` (with the PR's number once it is open), and add to its Evidence what steps 2 and 3 changed. If one of them changes what the user should know, change the top part too, within its limit, and save the note.
 2. `git push -u origin HEAD`.
-3. `gh pr create --base <base>`, with the title in the project's format. The body is the landing note under `## Landing note`, then the tests you ran and their results.
+3. `gh pr create --base <base>`, with the title in the project's format. The body is the landing note under `## Landing note`, then the tests you ran and their results. Afterwards put the PR's number into the `Next` line, in the body and in the saved note.
 
 If the push or the PR is refused, stop there and report the refusal in its own words.
 
