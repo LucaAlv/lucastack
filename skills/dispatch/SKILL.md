@@ -88,7 +88,7 @@ Plan review skills, named in the brief's Gate line: `/plan-eng-review` always. A
 | **you** | high-stakes, or a product/UX decision |
 | **auto** | everything else |
 
-`auto` lets `/land` open the PR itself, but only when the finished diff is under the project's small-diff threshold and no unasked figure moved; otherwise it hands the branch over anyway. `you` always hands over, so the user ships it.
+`auto` lets `/land` open the PR itself, whatever the size of the diff, unless a decision is open or a revert would not undo the change; then it hands the branch over anyway. `you` always hands over, so the user ships it.
 
 ### Skills
 

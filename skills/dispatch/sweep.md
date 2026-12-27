@@ -28,7 +28,7 @@ Give each dispatched worktree the first state whose test matches:
 | **Working** | any of the worktree's sessions has `state` `working` | wait |
 | **PR open** | its newest PR is open | `/merge-prs <PR>`, with its verdict |
 | **PR closed** | its newest PR is closed without a merge | the user reopens it or drops the todo |
-| **Handed over** | `landing-note.md` exists | without a ship session: click the ship card in the owner session. With one: it has stopped, so the user opens it |
+| **Handed over** | `landing-note.md` exists | without a ship session: the owner session ends with a question to answer or a ship card to click. With one: it has stopped, so the user opens it |
 | **Missed wake-up** | the implementer's `lastActivityAt` is later than the owner's, and the owner is `live: false` or the implementer's last activity is over 2 minutes old | nudge the owner (step 3) |
 | **Owner stopped** | any other owner session, in any `state` or none | read its last message (`list_events`, `limit: 3`) and give the gist: a question for the user, a failure, or `/land`'s "Ship it?". If it waits on an implementer that is not working, read the implementer's last message too: the implementer has stopped, and the user opens it |
 | **No owner** | no owner session in this worktree | nothing: its sessions are archived, or older than the list reaches |

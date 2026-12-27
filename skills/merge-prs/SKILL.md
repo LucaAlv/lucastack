@@ -42,7 +42,7 @@ Run `scripts/pr_overview.py [PR ...] [--repo owner/name]` from the checkout. For
 
 A PR opened by `/land` carries a `## Landing note` in its body (`gh pr view N --json body`). Under the overview, show one row per PR from it:
 
-| PR | Verdict | What was wrong | Figures | Left open |
+| PR | Verdict | What was wrong | Figures | Decided for you | Left open |
 
 Shorten each field to a line without changing its meaning, and keep the verdict word as written. A PR without a landing note shows `—` in each field. For a landed PR, this table is how the user reviews it.
 
