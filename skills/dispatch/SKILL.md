@@ -18,7 +18,7 @@ Terms used below:
 - **Base**: the branch checked out in the main checkout (`git branch --show-current`). New sessions are cut from it. `/merge-prs` merges on GitHub, so before step 1 run `git fetch origin`. If base is behind `origin/<base>` and the main checkout is clean, fast-forward it with `git pull --ff-only`, so done markers and new worktrees include every merge. If it cannot fast-forward, tell the user how many commits base lags.
 - **Saved plan**: `$(git rev-parse --git-common-dir)/dispatch-plan.md`. It lives inside `.git`, so it is never committed and every worktree sees it.
 - **Done marker**: every dispatched branch ends its commit messages with the trailer `Todo: #12` or `Todo: TODOS.md "<title as written>"`, followed by ` (item 5)` or ` (items 3 and 4)` when the todo is only some items of an entry. `git log <base> --format=%B | grep '^Todo: '` lists every marker in base. A todo is **merged** when one of those lines equals its marker exactly, so a merged `(item 5)` leaves the entry's other items open. One command covers every todo, and it survives deleted branches and squash merges.
-- **Owner**: the session started for one todo. It runs `/own`: it plans by the todo's gate, starts a fresh implementer session in its worktree, then lands the branch with `/land`. Landing opens the PR for a small diff, or hands a large one to the user, with a plain-language landing note either way.
+- **Owner**: the session started for one todo. It runs `/own`: it plans by the todo's gate, starts a fresh implementer session in its worktree, then lands the branch with `/land`. Landing opens the PR, or hands the branch to the user when a decision is open or a revert would not undo it, with a short landing note either way.
 
 ## 1. Collect the todos
 
@@ -88,7 +88,7 @@ Plan review skills, named in the brief's Gate line: `/plan-eng-review` always. A
 | **you** | high-stakes, or a product/UX decision |
 | **auto** | everything else |
 
-`auto` lets `/land` open the PR itself, but only when the finished diff is under the project's small-diff threshold and no unasked figure moved; otherwise it hands the branch over anyway. `you` always hands over, so the user ships it.
+`auto` lets `/land` open the PR itself, whatever the size of the diff, unless a decision is open or a revert would not undo the change; then it hands the branch over anyway. `you` always hands over, so the user ships it.
 
 ### Skills
 
