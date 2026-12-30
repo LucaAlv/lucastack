@@ -167,6 +167,7 @@ class Entry:
 @dataclass
 class Survey:
     root: Path
+    remote: str
     base: str
     items: list[Item]
     warnings: list[str]
@@ -178,30 +179,44 @@ class Project:
         self.warnings: list[str] = []
         self.users_unknown = ""
         self.root = Path(git(cwd, "worktree", "list", "--porcelain").split("\n", 1)[0].removeprefix("worktree "))
-        self.has_origin = "origin" in git(self.root, "remote").split()
-        if self.has_origin:
-            fetched = run(self.root, "git", "fetch", "--quiet", "--prune", "origin")
+        self.remote = self.find_remote()
+        if self.remote:
+            fetched = run(self.root, "git", "fetch", "--quiet", "--prune", self.remote)
             if fetched.returncode:
-                self.warnings.append(f"git fetch failed, so origin may have moved on: {fetched.stderr.strip()}")
-        url = re.search(r"([^/:]+)/[^/]+/?$", run(self.root, "git", "config", "remote.origin.url").stdout.strip())
+                self.warnings.append(f"git fetch failed, so {self.remote} may have moved on: {fetched.stderr.strip()}")
+        url = re.search(r"([^/:]+)/[^/]+/?$", run(self.root, "git", "config", f"remote.{self.remote}.url").stdout.strip())
         self.owner = url.group(1).lower() if url else None
         self.base_name = self.find_base()
-        remote_base = f"refs/remotes/origin/{self.base_name}"
+        remote_base = f"refs/remotes/{self.remote}/{self.base_name}"
         self.base = remote_base if ok(self.root, "rev-parse", "-q", "--verify", remote_base) else f"refs/heads/{self.base_name}"
         # Commits on the local base are safe too: that branch is never deleted.
         self.bases = [r for r in {self.base, f"refs/heads/{self.base_name}"} if ok(self.root, "rev-parse", "-q", "--verify", r)]
-        self.prs = self.pull_requests() if self.has_origin else []
+        self.prs = self.pull_requests() if self.remote else []
         self.merged_heads = self.present_merged_heads()
 
+    def find_remote(self) -> str:
+        """The remote that holds the project: origin, or else the only one. Empty in a project without remotes.
+
+        Guessing between several would judge every branch against the wrong base without a sign of it.
+        """
+        names = git(self.root, "remote").split()
+        for name in ("origin", run(self.root, "git", "config", "checkout.defaultRemote").stdout.strip()):
+            if name in names:
+                return name
+        if len(names) > 1:
+            raise RuntimeError(f"can't tell which remote holds the project ({', '.join(names)}): "
+                               "set it with `git config checkout.defaultRemote <name>`")
+        return names[0] if names else ""
+
     def find_base(self) -> str:
-        head = run(self.root, "git", "symbolic-ref", "-q", "refs/remotes/origin/HEAD").stdout.strip()
+        head = run(self.root, "git", "symbolic-ref", "-q", f"refs/remotes/{self.remote}/HEAD").stdout.strip()
         if head:
-            return head.removeprefix("refs/remotes/origin/")
+            return head.removeprefix(f"refs/remotes/{self.remote}/")
         for name in ("main", "master"):
-            for ref in (f"refs/remotes/origin/{name}", f"refs/heads/{name}"):
+            for ref in (f"refs/remotes/{self.remote}/{name}", f"refs/heads/{name}"):
                 if ok(self.root, "rev-parse", "-q", "--verify", ref):
                     return name
-        raise RuntimeError("can't tell the base branch: set it with `git remote set-head origin <branch>`")
+        raise RuntimeError(f"can't tell the base branch: set it with `git remote set-head {self.remote} <branch>`")
 
     def pull_requests(self) -> list[dict]:
         try:
@@ -226,7 +241,7 @@ class Project:
         wanted = [p for p in self.prs if p["headRefOid"] in heads and p["headRefName"] in names
                   and not ok(self.root, "cat-file", "-e", p["headRefOid"])]
         for pr in wanted:
-            run(self.root, "git", "fetch", "--quiet", "origin", f"refs/pull/{pr['number']}/head")
+            run(self.root, "git", "fetch", "--quiet", self.remote, f"refs/pull/{pr['number']}/head")
         return {oid: number for oid, number in heads.items() if ok(self.root, "cat-file", "-e", oid)}
 
     def commits(self, tip: str, *without: str) -> list[str]:
@@ -382,11 +397,14 @@ class Project:
         return items
 
     def remote_branches(self, local: list[Item]) -> list[Item]:
+        if not self.remote:
+            return []
         staying = {i.name for i in local if i.verdict != "stale"}
         items = []
-        for line in git(self.root, "for-each-ref", "refs/remotes/origin",
-                        "--format=%(objectname) %(refname:lstrip=3)").split("\n"):
-            tip, _, name = line.partition(" ")
+        tracked = f"refs/remotes/{self.remote}/"
+        for line in git(self.root, "for-each-ref", tracked, "--format=%(objectname) %(refname)").split("\n"):
+            tip, _, ref = line.partition(" ")
+            name = ref.removeprefix(tracked)
             if not name or name in ("HEAD", self.base_name):
                 continue
             verdict, why, details = self.judge(tip, name)
@@ -407,7 +425,7 @@ def survey(cwd: Path) -> Survey:
     worktrees = project.worktrees(cwd)
     branches = project.branches(worktrees)
     items = worktrees + project.leftover_folders(worktrees) + branches + project.remote_branches(branches)
-    return Survey(project.root, project.base_name, items, project.warnings, project.users_unknown)
+    return Survey(project.root, project.remote, project.base_name, items, project.warnings, project.users_unknown)
 
 
 def remove(cwd: Path, worktrees: list[str] = (), branches: list[str] = (), remotes: list[str] = ()) -> list[Result]:
@@ -439,13 +457,13 @@ def remove(cwd: Path, worktrees: list[str] = (), branches: list[str] = (), remot
                 if kind == "worktree" and now.users_unknown and (now.root / name).exists():
                     results.append(Result(name, False, now.users_unknown))
                 else:
-                    results.append(delete(now.root, item))
+                    results.append(delete(now.root, now.remote, item))
             else:
                 results.append(Result(name, False, f"{item.verdict}: {item.why}"))
     return results
 
 
-def delete(root: Path, item: Item) -> Result:
+def delete(root: Path, remote: str, item: Item) -> Result:
     if item.kind == "worktree":
         # git refuses if there are new untracked files, unless the user's git is set to hide them
         command = ["git", "-c", "status.showUntrackedFiles=normal", "worktree", "remove", str(root / item.name)]
@@ -459,9 +477,9 @@ def delete(root: Path, item: Item) -> Result:
             return Result(item.name, False, in_use.stderr.strip())
         command = ["git", "update-ref", "-d", ref, item.tip]
         restore = shlex.join(["git", "branch", item.name, item.tip])
-    else:  # the lease makes origin refuse if someone pushed since the fetch
-        command = ["git", "push", "--quiet", f"--force-with-lease={item.name}:{item.tip}", "origin", f":refs/heads/{item.name}"]
-        restore = shlex.join(["git", "push", "origin", f"{item.tip}:refs/heads/{item.name}"])
+    else:  # the lease makes the remote refuse if someone pushed since the fetch
+        command = ["git", "push", "--quiet", f"--force-with-lease={item.name}:{item.tip}", remote, f":refs/heads/{item.name}"]
+        restore = shlex.join(["git", "push", remote, f"{item.tip}:refs/heads/{item.name}"])
     log = root / git(root, "rev-parse", "--git-common-dir") / "cleanup-log.txt"
     with open(log, "a", encoding="utf-8") as lines:  # before deleting, so a crash can't lose the commit
         lines.write(f"{date.today()} {item.kind} {item.name} ({item.why}). Restore: {restore}\n")
