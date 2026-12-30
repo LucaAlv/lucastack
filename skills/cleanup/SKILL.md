@@ -13,13 +13,13 @@ Arguments: `$ARGUMENTS`. Folders to look through besides `.context`, `.scratch`,
 
 ## 1. Survey
 
-Run `scripts/cleanup.py survey [--scratch <folder> ...]` from this skill's folder, with the project as the working directory. Write its output to a temporary file outside the project and read that in full. It gives every branch, worktree and branch on origin one verdict:
+Run `scripts/cleanup.py survey [--scratch <folder> ...]` from this skill's folder, with the project as the working directory. Write its output to a temporary file outside the project and read that in full. It gives every branch, worktree and branch on the remote one verdict:
 
 - **stale**: proven to hold no work. Every commit is in the base branch or in a PR merged into it, or merging it would change nothing, and a worktree has no files of its own.
 - **look**: may hold work. You find out in step 2.
 - **keep**: in use, or tied to something that stays. It is the base branch, has an open PR or is what an open PR is based on, is a worktree that has the base branch, is locked, has a program running in it or has an unfinished rebase or merge, is only an alias of another branch, or belongs to one of these. The reason says which: "merged in #7, but its local branch stays" can go together with that local branch.
 
-Trust these verdicts over `git branch --merged` and `git cherry`, which both report a squash-merged branch as unmerged. Pass on every `WARNING` line: without `gh`, for example, merged branches can show up under look.
+Trust these verdicts over `git branch --merged` and `git cherry`, which both report a squash-merged branch as unmerged. Pass on every `WARNING` line: without `gh`, for example, merged branches can show up under look. If the script stops because it can't tell which of several remotes holds the project, the user picks it.
 
 Below the verdicts it lists stashes and everything in the main checkout that git doesn't track, with the tracked files that name each entry.
 
@@ -30,7 +30,7 @@ If `list_sessions` is available, call it with `limit: 200`. A worktree that is t
 Settle every **look** item, stash and scratch entry by reading it, not by its name or age. A worktree often holds a different branch than its folder name says.
 
 - **Commits that didn't land:** read the diff (`git diff <base>...<branch>`). Then check whether the base has the same change in another form, and whether the todo list, an issue or a later PR took it up or dropped it. The result is one of: *unfinished work*, *finished but never landed*, or *superseded by* a commit or PR you can name.
-- **Branches on origin that may be long-lived:** a deploy or release branch such as `production` holds no commits of its own either. Search the CI workflows, the deploy settings and the docs for its name. If something uses it, it stays. If nothing in the repository does, ask the user, because a hosting service can deploy from it without a trace here.
+- **Branches on the remote that may be long-lived:** a deploy or release branch such as `production` holds no commits of its own either. Search the CI workflows, the deploy settings and the docs for its name. If something uses it, it stays. If nothing in the repository does, ask the user, because a hosting service can deploy from it without a trace here.
 - **Uncommitted files:** the same question, for `git -C <worktree> diff` and the untracked files. That diff leaves out files the survey calls "hidden from git status", because someone told git to overlook them. Compare each with `git -C <worktree> show :<file>`.
 - **A worktree that lost its `.git` file:** git can't compare its files any more. Compare them with the commit the survey printed, for example `git diff --no-index` against a fresh checkout of it, and look for files of its own.
 - **Ignored files in a worktree:** git deletes these with the worktree, without a warning. Open notes, reports, results and settings. Tool folders mix both kinds: browser logs, hook caches and build output in `.gstack`, `.impeccable` or `.svelte-kit` hold nothing, while a QA report, a review or a mock in them is a result. Files that the project generates from tracked ones, such as an Xcode project, hold nothing either. A result needs rescuing only if its findings aren't recorded elsewhere: check the PR, the issues and the docs.
@@ -45,7 +45,7 @@ Done when every look item, stash and scratch entry has one of these results and 
 | What | Why it is safe |
 |---|---|
 | 9 local branches: <names> | merged in #311 to #319 |
-| the same 9 branches on origin | same PRs |
+| the same 9 branches on the remote | same PRs |
 | worktree <path>, <size if large> | merged in #318, only tool logs left in it |
 | .context/<entries>, <size> | older copies of .context/site |
 
@@ -61,7 +61,7 @@ Done when every look item, stash and scratch entry has one of these results and 
 
 A project without a scratch folder has no place for rescued files that git ignores. Offer to record the finding where the project keeps its todos instead.
 
-List each name that will be deleted, and combine rows that share a reason. Put branches on origin in their own row, because others see those. In a repository with other contributors, leave their branches out. Leave out empty sections.
+List each name that will be deleted, and combine rows that share a reason. Put branches on the remote in their own row, because others see those. In a repository with other contributors, leave their branches out. Leave out empty sections.
 
 End with one question that asks for the go-ahead. The user may take rows out. Delete nothing before they answer, and afterwards only what they approved.
 

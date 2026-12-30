@@ -182,6 +182,30 @@ class Branches(Project):
         self.pr(7, "feature", tip)
         self.assertEqual(self.item("remote", "feature").verdict, "stale")
 
+    def test_a_remote_that_is_not_called_origin_counts_just_the_same(self):
+        tip = self.branch("feature", "a.txt")
+        self.git("push", "-q", "origin", "feature")
+        self.squash("feature")
+        self.pr(7, "feature", tip)
+        self.git("branch", "landed")
+        self.git("reset", "-q", "--hard", "HEAD~1")  # the local main is behind
+        self.git("remote", "rename", "origin", "upstream")
+        self.assertEqual(self.item("branch", "landed").why, "every commit is in main")
+        for kind in ("branch", "remote"):
+            item = self.item(kind, "feature")
+            self.assertEqual((item.verdict, item.why), ("stale", "merged in #7"))
+
+    def test_the_head_of_a_merged_pr_is_fetched_from_a_remote_that_is_not_called_origin(self):
+        self.branch("feature", "a.txt")
+        self.git("push", "-q", "origin", "feature")
+        self.git("clone", "-q", "-b", "feature", self.tmp / "origin.git", self.tmp / "colleague")
+        head = self.commit("b.txt", "added by a colleague\n", cwd=self.tmp / "colleague")
+        self.git("push", "-q", "origin", "HEAD:refs/pull/7/head", cwd=self.tmp / "colleague")
+        self.pr(7, "feature", head)
+        self.git("remote", "rename", "origin", "upstream")
+        item = self.item("branch", "feature")
+        self.assertEqual((item.verdict, item.why), ("stale", "merged in #7"))
+
     def test_a_branch_on_origin_that_may_be_long_lived_needs_a_look(self):
         self.git("push", "-q", "origin", "main:production")
         tip = self.branch("develop", "a.txt")
@@ -568,6 +592,20 @@ class Remove(WorktreeProject):
         self.assertIn("refs/heads/moved", left)
 
 
+    def test_removes_and_restores_a_branch_on_a_remote_that_is_not_called_origin(self):
+        tip = self.branch("done", "a.txt")
+        self.git("push", "-q", "origin", "done")
+        self.squash("done")
+        self.pr(1, "done", tip)
+        self.git("remote", "rename", "origin", "upstream")
+        results = self.remove(branches=["done"], remotes=["done"])
+        self.assertTrue(all(r.done for r in results), results)
+        self.assertEqual(self.git("ls-remote", "--heads", "upstream", "done"), "")
+        restore = (self.repo / ".git" / "cleanup-log.txt").read_text().splitlines()[1].split("Restore: ")[1]
+        subprocess.run(["sh", "-c", restore], cwd=self.repo, check=True, capture_output=True)
+        self.assertIn(tip, self.git("ls-remote", "--heads", "upstream", "done"))
+
+
 class Scratch(WorktreeProject):
     def setUp(self):
         super().setUp()
@@ -648,6 +686,21 @@ class CommandLine(WorktreeProject):
             self.assertEqual(shown.returncode, 0, shown.stderr)
             self.assertRegex(shown.stdout, r"stash@\{0\}: WIP on idea")
             self.assertRegex(shown.stdout.split("KEEP")[1], f"worktree {self.tmp}/main ")
+
+    def test_of_several_remotes_without_an_origin_the_user_chooses_one(self):
+        self.git("remote", "rename", "origin", "company")
+        self.git("remote", "add", "fork", self.tmp / "fork.git")
+        self.branch("idea")
+        for args in (("survey",), ("remove", "--branch", "idea")):
+            unsure = self.cleanup(*args)
+            self.assertEqual(unsure.returncode, 2, unsure.stdout)
+            self.assertIn("company, fork", unsure.stderr)
+            self.assertIn("git config checkout.defaultRemote <name>", unsure.stderr)
+        self.assertIn("refs/heads/idea", self.git("for-each-ref"))
+        self.git("config", "checkout.defaultRemote", "company")
+        shown = self.cleanup("survey")
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertNotIn("WARNING: git fetch failed", shown.stdout)
 
     def test_survey_changes_nothing_and_remove_reports_refusals(self):
         self.worktree("done", "a.txt")
